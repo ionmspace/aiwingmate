@@ -1,0 +1,335 @@
+"""End-to-end unit and integration tests for Wingmate MVP."""
+
+from __future__ import annotations
+
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from server import WingmateApp, make_handler
+from wingmate.config import Settings
+from wingmate.db import WingmateDB
+from wingmate.game_engine import (
+    handle_bowling_action,
+    handle_cinema_action,
+    handle_connection_consent,
+    handle_heart_to_heart_action,
+)
+from wingmate.gemini_orchestrator import GeminiOrchestrator
+from wingmate.mcp_gateway import MCP_TOOL_DEFINITIONS, MCPGateway
+from wingmate.schemas import extract_approved_profile, validate_and_normalize_profile
+
+
+def _make_settings(tmp_dir: str) -> Settings:
+    return Settings(
+        host="127.0.0.1",
+        port=0,
+        db_path=Path(tmp_dir) / "test.db",
+        gemini_api_key="",
+        gemini_model="gemini-2.5-flash",
+        max_agent_turns=6,
+        adventure_threshold=5,
+        demo_adventure_threshold=2,
+        rate_limit_per_minute=500,
+    )
+
+
+class WingmateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.settings = _make_settings(self.tmp.name)
+        self.db = WingmateDB(self.settings.db_path)
+        self.orch = GeminiOrchestrator(self.settings)
+        self.mcp = MCPGateway(self.db, self.orch, self.settings)
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self.tmp.cleanup()
+
+    def test_profile_privacy_and_unapproved_isolation(self) -> None:
+        raw = {
+            "display_name": "Alex",
+            "age_eligibility_confirmed": True,
+            "interests": ["Astronomy", "Call me at 555-123-4567", "alex@example.com"],
+            "hobbies": ["Sketching"],
+            "conversation_history": ["secret log"],
+            "information_provenance": {
+                "display_name": "approved",
+                "interests": "approved",
+                "hobbies": "tentative",
+            },
+            "sharing_permissions": {
+                "allow_matchmaking": True,
+                "fields": {"display_name": True, "interests": True, "hobbies": False},
+            },
+        }
+        profile, warnings = validate_and_normalize_profile(raw, user_id="user_test")
+        self.assertTrue(warnings)
+        approved = extract_approved_profile(profile)
+        self.assertIn("interests", approved)
+        self.assertNotIn("hobbies", approved)
+        self.assertNotIn("conversation_history", approved)
+        joined = " ".join(approved["interests"])
+        self.assertNotIn("555-123-4567", joined)
+        self.assertNotIn("alex@example.com", joined)
+
+    def test_mcp_auth_and_mutual_approval_gate(self) -> None:
+        list_resp = self.mcp.handle_jsonrpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        self.assertEqual(len(list_resp["result"]["tools"]), len(MCP_TOOL_DEFINITIONS))
+        self.assertEqual(len(MCP_TOOL_DEFINITIONS), 13)
+
+        unauth = self.mcp.handle_jsonrpc(
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "find_candidates", "arguments": {}}}
+        )
+        self.assertIn("error", unauth)
+
+        reg_a = self.mcp.handle_jsonrpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "register_wingmate", "arguments": {"user_id": "user_a", "provider": "claude"}},
+            }
+        )
+        token_a = reg_a["result"]["structuredContent"]["session"]["token"]
+
+        reg_b = self.mcp.handle_jsonrpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {"name": "register_wingmate", "arguments": {"user_id": "user_b", "provider": "chatgpt"}},
+            }
+        )
+        token_b = reg_b["result"]["structuredContent"]["session"]["token"]
+
+        conv_resp = self.mcp.handle_jsonrpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {"name": "start_agent_conversation", "arguments": {"candidate_user_id": "user_b"}},
+            },
+            auth_token=token_a,
+        )
+        intro = conv_resp["result"]["structuredContent"]["introduction"]
+        self.assertFalse(intro["mutual_approved"])
+        self.assertNotIn("compatibility_percentage", json.dumps(intro))
+
+        # Approve only A -> joining virtual world must fail
+        self.mcp.handle_jsonrpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {"name": "approve_introduction", "arguments": {"intro_id": intro["intro_id"]}},
+            },
+            auth_token=token_a,
+        )
+        denied = self.mcp.handle_jsonrpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {"name": "join_virtual_world", "arguments": {"intro_id": intro["intro_id"]}},
+            },
+            auth_token=token_a,
+        )
+        self.assertIn("error", denied)
+
+        # Approve B -> joining succeeds
+        self.mcp.handle_jsonrpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/call",
+                "params": {"name": "approve_introduction", "arguments": {"intro_id": intro["intro_id"]}},
+            },
+            auth_token=token_b,
+        )
+        joined = self.mcp.handle_jsonrpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": {"name": "join_virtual_world", "arguments": {"intro_id": intro["intro_id"]}},
+            },
+            auth_token=token_a,
+        )
+        self.assertIn("world_session", joined["result"]["structuredContent"])
+
+    def test_bowling_roles_cinema_redaction_and_double_consent(self) -> None:
+        a = self.db.get_profile("user_a")
+        b = self.db.get_profile("user_b")
+        assert a and b
+        conv = self.orch.run_agent_conversation(a, b)
+        intro = self.db.create_introduction(
+            conv_id="c1",
+            user_a_id="user_a",
+            user_b_id="user_b",
+            recommendation=conv["recommendation"],
+            mode=conv["mode"],
+        )
+        self.db.set_introduction_approval(intro["intro_id"], "user_a", "approved")
+        approved_intro = self.db.set_introduction_approval(intro["intro_id"], "user_b", "approved")
+        world = self.db.get_or_create_world_session(approved_intro)
+
+        # Navigator (user_b) cannot throw
+        with self.assertRaises(PermissionError):
+            handle_bowling_action(world, "user_b", "throw", {})
+
+        # Thrower (user_a) throws, then cannot steer
+        handle_bowling_action(world, "user_a", "throw", {"aim": 0.0, "power": 0.85})
+        with self.assertRaises(PermissionError):
+            handle_bowling_action(world, "user_a", "steer", {"direction": "left"})
+
+        # Navigator steers & resolves
+        handle_bowling_action(world, "user_b", "steer", {"direction": "left"})
+        handle_bowling_action(world, "user_b", "resolve_roll", {})
+        self.assertEqual(world["bowling_state"]["phase"], "round_over")
+
+        # Heart-to-Heart gated until threshold (2) reached
+        with self.assertRaises(PermissionError):
+            handle_heart_to_heart_action(world, "user_a", "respond", {"text": "Hi"}, threshold=2)
+
+        # Cinema secret pick redaction
+        handle_cinema_action(world, "user_a", "lock_pick", {"movie_id": "midnight-in-seoul"}, self.orch)
+        redacted_for_b = self.db.redact_world_for_viewer(world, "user_b", threshold=2)
+        self.assertIsNone(redacted_for_b["cinema_state"]["picks"]["user_a"]["movie_id"])
+        self.assertTrue(redacted_for_b["cinema_state"]["picks"]["user_a"]["locked"])
+
+        # Complete second cinema round to reach threshold=2
+        handle_cinema_action(world, "user_b", "lock_pick", {"movie_id": "beyond-the-stars"}, self.orch)
+        self.assertTrue(world["cinema_state"]["revealed"])
+        handle_cinema_action(world, "user_a", "next_round", {}, self.orch)
+        handle_cinema_action(world, "user_a", "lock_pick", {"movie_id": "beyond-the-stars"}, self.orch)
+        handle_cinema_action(world, "user_b", "lock_pick", {"movie_id": "beyond-the-stars"}, self.orch)
+
+        # Heart-to-Heart now unlocked
+        handle_heart_to_heart_action(
+            world,
+            "user_a",
+            "respond",
+            {"text": "Yes, I've really enjoyed our time together."},
+            threshold=2,
+        )
+        self.assertEqual(len(world["heart_to_heart"]["messages"]), 1)
+
+        # Positive Heart-to-Heart does NOT unlock contact exchange; double consent required
+        handle_connection_consent(world, "user_a", "request_contact_exchange", contact_note="maya@example.com")
+        redacted_contact = self.db.redact_world_for_viewer(world, "user_b", threshold=2)
+        self.assertFalse(redacted_contact["connection_consent"]["contact_exchange_unlocked"])
+        self.assertNotIn("user_a", redacted_contact["connection_consent"]["contact_cards"])
+
+        handle_connection_consent(world, "user_b", "request_contact_exchange", contact_note="liam@example.com")
+        unlocked = self.db.redact_world_for_viewer(world, "user_b", threshold=2)
+        self.assertTrue(unlocked["connection_consent"]["contact_exchange_unlocked"])
+        self.assertEqual(unlocked["connection_consent"]["contact_cards"]["user_a"], "maya@example.com")
+
+    def _invoke_handler(self, handler_cls, method: str, path: str, body: dict | None = None) -> tuple[int, dict | str]:
+        raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
+        req_lines = [f"{method} {path} HTTP/1.1", "Host: 127.0.0.1", f"Content-Length: {len(raw_body)}", ""]
+        raw_req = "\r\n".join(req_lines).encode("ascii") + b"\r\n" + raw_body
+
+        class _FakeSocket:
+            def __init__(self, data: bytes) -> None:
+                self._in = io.BytesIO(data)
+                self._out = io.BytesIO()
+
+            def makefile(self, mode: str, *_args, **_kwargs):
+                return self._in if "r" in mode else self._out
+
+            def sendall(self, data: bytes) -> None:
+                self._out.write(data)
+
+            def close(self) -> None:
+                pass
+
+        sock = _FakeSocket(raw_req)
+        handler_cls(sock, ("127.0.0.1", 12345), None)
+        raw_resp = sock._out.getvalue().decode("utf-8", errors="replace")
+        head, _, resp_body = raw_resp.partition("\r\n\r\n")
+        status_code = int(head.splitlines()[0].split()[1])
+        try:
+            return status_code, json.loads(resp_body)
+        except json.JSONDecodeError:
+            return status_code, resp_body
+
+    def test_http_handler_routes_and_static(self) -> None:
+        app = WingmateApp(self.settings)
+        handler_cls = make_handler(app)
+        try:
+            status, health = self._invoke_handler(handler_cls, "GET", "/api/health")
+            self.assertEqual(status, 200)
+            self.assertEqual(health["status"], "ok")
+
+            status, boot = self._invoke_handler(handler_cls, "GET", "/api/bootstrap")
+            self.assertEqual(status, 200)
+            self.assertEqual(len(boot["locations"]), 10)
+
+            status, html = self._invoke_handler(handler_cls, "GET", "/")
+            self.assertEqual(status, 200)
+            self.assertIn("Wingmate", html)
+
+            status, mcp_res = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/mcp",
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(len(mcp_res["result"]["tools"]), 13)
+
+            # Turn-by-turn AI-to-AI stepping + user nudge + synthesize finish
+            status, step1 = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/api/matchmaking/step",
+                {"candidate_user_id": "user_b", "max_turns": 4, "user_nudge": "Ask about weekend hikes"},
+            )
+            self.assertEqual(status, 200)
+            self.assertFalse(step1["completed"])
+            conv_id = step1["conversation"]["conv_id"]
+            self.assertEqual(len(step1["conversation"]["messages"]), 1)
+            self.assertTrue(step1["conversation"]["messages"][0]["nudge_applied"])
+
+            status, step2 = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/api/matchmaking/step",
+                {"candidate_user_id": "user_b", "conv_id": conv_id, "max_turns": 4},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(len(step2["conversation"]["messages"]), 2)
+
+            status, fin = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/api/matchmaking/finish",
+                {"conv_id": conv_id},
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(fin["completed"])
+            self.assertIsNotNone(fin["introduction"])
+
+            # Non-technical plain text / bullet reply parsing
+            status, parsed_res = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/api/profile/parse",
+                {
+                    "raw_text": "Here is your profile!\nName: Maya\nInterests: Astronomy, Korean dramas\nValues: Empathy\n",
+                    "age_eligibility_confirmed": True,
+                },
+            )
+            self.assertEqual(status, 200)
+            self.assertIn("Astronomy", parsed_res["profile"]["interests"])
+            self.assertEqual(parsed_res["profile"]["display_name"], "Maya")
+        finally:
+            app.db.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

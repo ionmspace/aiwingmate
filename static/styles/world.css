@@ -1,0 +1,244 @@
+/* Environment B: Cosy Lantern Quay, Mini-Games & Heart-to-Heart */
+
+.world-shell {
+  background: linear-gradient(180deg, #FBF2E3 0%, #EEF6F1 100%);
+  border: 1px solid var(--wm-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-5);
+  box-shadow: var(--shadow-card);
+}
+
+.world-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: var(--space-4);
+}
+
+.adventure-meter {
+  background: #FFFFFF;
+  border: 1px solid var(--wm-border);
+  border-radius: var(--radius-md);
+  padding: 12px 18px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: var(--space-4);
+}
+
+.progress-track {
+  width: 240px;
+  max-width: 100%;
+  height: 12px;
+  border-radius: var(--radius-pill);
+  background: #EDE6DA;
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--wm-coral), var(--wm-peach), var(--wm-sage));
+  transition: width 0.35s ease;
+}
+
+/* Illustrated Lantern Quay Map */
+.quay-map-wrap {
+  position: relative;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  border: 2px solid #E3D7C3;
+  background: #DFEFE6;
+  box-shadow: var(--shadow-soft);
+}
+
+.quay-map-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 360px;
+}
+
+.quay-pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  background: #FFFFFF;
+  border: 2px solid var(--wm-ink);
+  border-radius: 16px;
+  padding: 6px 10px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  box-shadow: 0 6px 16px rgba(52, 48, 71, 0.16);
+  transition: transform 0.15s ease;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--wm-ink);
+  white-space: nowrap;
+}
+
+.quay-pin:hover {
+  transform: translate(-50%, -54%) scale(1.04);
+  z-index: 5;
+}
+
+.quay-pin.playable {
+  border-color: var(--wm-coral-strong);
+  background: #FFFDF9;
+}
+
+.quay-pin.coming-soon {
+  opacity: 0.86;
+  border-style: dashed;
+  border-color: var(--wm-ink-muted);
+}
+
+.quay-pin-tag {
+  font-size: 0.68rem;
+  padding: 2px 6px;
+  border-radius: var(--radius-pill);
+}
+
+.tag-play { background: var(--wm-coral-soft); color: var(--wm-coral-strong); }
+.tag-soon { background: #EFECE6; color: var(--wm-ink-muted); }
+
+@media (max-width: 780px) {
+  .quay-pin {
+    font-size: 0.7rem;
+    padding: 4px 7px;
+  }
+}
+
+/* Bowling Alley */
+.bowling-stage {
+  display: grid;
+  grid-template-columns: 1.15fr 0.85fr;
+  gap: var(--space-5);
+  align-items: start;
+}
+
+@media (max-width: 860px) {
+  .bowling-stage {
+    grid-template-columns: 1fr;
+  }
+}
+
+.bowling-canvas-box {
+  background: #2C253D;
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow-card);
+}
+
+#bowling-canvas {
+  width: 100%;
+  max-width: 440px;
+  height: auto;
+  border-radius: 14px;
+  background: #F4DEC0;
+}
+
+.role-panel {
+  border-radius: var(--radius-md);
+  padding: 16px;
+  border: 1px solid var(--wm-border);
+  background: #FFFFFF;
+  margin-bottom: 14px;
+}
+
+.role-panel.locked-role {
+  opacity: 0.6;
+  background: #F8F5F0;
+}
+
+/* Cosy Cinema */
+.movie-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 14px;
+  margin: var(--space-4) 0;
+}
+
+.movie-poster {
+  border-radius: var(--radius-md);
+  border: 2px solid var(--wm-border);
+  background: #FFFFFF;
+  padding: 14px;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.movie-poster:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-soft);
+}
+
+.movie-poster.selected {
+  border-color: var(--wm-coral-strong);
+  background: var(--wm-coral-soft);
+}
+
+.poster-art {
+  height: 86px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  font-size: 2.3rem;
+  color: #FFFFFF;
+}
+
+/* Heart-to-Heart Alpine Starry Scene */
+.hth-scene {
+  background: radial-gradient(circle at 50% 15%, #3C3566 0%, #241F3E 62%, #19162D 100%);
+  color: #FFF8EF;
+  border-radius: var(--radius-lg);
+  padding: var(--space-6);
+  position: relative;
+  overflow: hidden;
+  box-shadow: var(--shadow-card);
+}
+
+.hth-scene h2,
+.hth-scene h3 {
+  color: #FFD89C;
+}
+
+.hth-lake-svg {
+  width: 100%;
+  max-height: 210px;
+  border-radius: var(--radius-md);
+  margin: var(--space-3) 0 var(--space-4);
+  display: block;
+}
+
+.hth-suggestion {
+  background: rgba(255, 255, 255, 0.11);
+  color: #FFF8EF;
+  border: 1px solid rgba(255, 216, 156, 0.35);
+  border-radius: var(--radius-pill);
+  padding: 8px 14px;
+  cursor: pointer;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.hth-suggestion:hover {
+  background: rgba(255, 216, 156, 0.25);
+}
+
+.hth-bubble {
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 14px;
+  padding: 12px 16px;
+  margin-bottom: 10px;
+}

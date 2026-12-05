@@ -1,0 +1,69 @@
+/** Shared client state + event helpers */
+
+export const state = {
+  route: 'home',
+  myAiTab: 'mcp',
+  discoverTab: 'browse', // 'browse' (Tinder-style deck) | 'chats' (separate AI Chats section)
+  bootstrap: null,
+  localCoopDemo: true,
+  busy: false,
+  swipedIds: [],         // Candidate IDs already swiped left/right in current deck session
+  activeConvId: null,    // Currently opened thread in Wingmate AI Chats
+  runningChats: {},      // candidateId -> { convId, turnsDone, totalTurns, speakingId }
+  matchmakingTurns: 6,
+  matchmakingFocus: '',
+  matchmakingNudge: '',
+  matchmakingFallbackReason: '',
+};
+
+export function showToast(message) {
+  const root = document.getElementById('toast-root');
+  if (!root) return;
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = message;
+  root.appendChild(el);
+  setTimeout(() => {
+    el.remove();
+  }, 3600);
+}
+
+export function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function getPartnerUserId(boot) {
+  const uid = boot?.active_user_id || 'user_a';
+  const ws = boot?.world_session;
+  if (ws) {
+    return ws.user_a_id === uid ? ws.user_b_id : ws.user_a_id;
+  }
+  const convs = boot?.conversations || [];
+  const activeConv = convs.find((c) => c.conv_id === state.activeConvId) || convs[0];
+  if (activeConv) {
+    return activeConv.user_a_id === uid ? activeConv.user_b_id : activeConv.user_a_id;
+  }
+  const cands = boot?.candidates || [];
+  if (cands.length > 0) return cands[0].user_id;
+  return uid === 'user_a' ? 'user_b' : 'user_a';
+}
+
+export function getUserLabel(boot, userId) {
+  if (!boot) return userId;
+  if (userId === boot.active_user_id && boot.profile) {
+    return boot.profile.display_name;
+  }
+  const cand = (boot.candidates || []).find((c) => c.user_id === userId);
+  if (cand) return cand.display_name;
+  const demo = boot.demo_profiles?.[userId];
+  return demo ? demo.display_name : userId;
+}
+
+export function getFirstName(label) {
+  return String(label || 'them').split(/[\s(]/)[0] || 'them';
+}
