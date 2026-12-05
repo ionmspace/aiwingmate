@@ -4,46 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-PORTABLE_PROFILE_PROMPT = """You are helping me create a portable, privacy-safe dating profile for Wingmate (an AI-to-AI matchmaking app for adults 18+).
-
-Using ONLY information I have explicitly shared or that is helpful and safe to discuss, generate a JSON object matching the exact schema below.
-
-STRICT PRIVACY RULES:
-- Do NOT include medical, financial, confidential employment, or third-party personal details.
-- Do NOT include phone numbers, email addresses, social media handles, or raw conversation logs.
-- Mark fields you are uncertain about as "tentative" or list them under "unknown_or_unconfirmed".
-- Return ONLY valid JSON so I can review and edit every field before sharing.
-
-{
-  "display_name": "First name or alias",
-  "age_eligibility_confirmed": true,
-  "relationship_intentions": "What I am looking for",
-  "interests": ["interest 1", "interest 2"],
-  "hobbies": ["hobby 1", "hobby 2"],
-  "intellectual_interests": ["topic 1"],
-  "preferred_shared_activities": ["activity 1", "activity 2"],
-  "lifestyle_preferences": ["preference 1"],
-  "communication_preferences": ["preference 1"],
-  "personal_values": ["value 1", "value 2"],
-  "explicit_relationship_preferences": ["preference 1"],
-  "user_defined_boundaries": ["boundary 1"],
-  "dealbreakers": ["dealbreaker 1"],
-  "unknown_or_unconfirmed": ["topics AI cannot determine"],
-  "information_provenance": {
-    "display_name": "explicit",
-    "relationship_intentions": "explicit",
-    "interests": "explicit",
-    "hobbies": "tentative",
-    "intellectual_interests": "explicit",
-    "preferred_shared_activities": "tentative",
-    "lifestyle_preferences": "tentative",
-    "communication_preferences": "tentative",
-    "personal_values": "explicit",
-    "explicit_relationship_preferences": "explicit",
-    "user_defined_boundaries": "explicit",
-    "dealbreakers": "explicit"
-  }
-}"""
+PORTABLE_PROFILE_PROMPT = (
+    "Draft a short dating profile from what I’ve chosen to tell you. "
+    "Include interests, values, and activities I enjoy. "
+    "Don’t infer deal-breakers or include private details, chat quotes, "
+    "medical history, or contact info. Leave anything uncertain blank."
+)
 
 DEMO_USERS: dict[str, dict[str, Any]] = {
     "user_a": {
@@ -271,38 +237,66 @@ ASSISTANT_PROVIDERS: list[dict[str, Any]] = [
     {
         "id": "chatgpt",
         "name": "ChatGPT",
+        "tagline": "OpenAI",
         "icon": "💬",
+        "direct_connect_supported": True,
+        "direct_connect_requires_app_steps": True,
+        "setup_url": "https://chatgpt.com/#settings/Connectors",
+        "setup_steps": [
+            "Copy your Wingmate setup link.",
+            "Open ChatGPT settings and add Wingmate as a new connector using that link.",
+            "Sign in to your Wingmate account when ChatGPT asks you to approve access.",
+            "Return here and click Verify connection.",
+        ],
         "mode_a_status": "not_connected",
-        "mode_a_label": "MCP Gateway Ready (Not Connected)",
-        "capabilities": "Can participate via authenticated Wingmate MCP tools when connected through an external MCP bridge. Never accesses raw private chats.",
-        "sharing_scope": "Approved profile fields & intro recommendations only",
-    },
-    {
-        "id": "gemini",
-        "name": "Gemini",
-        "icon": "✨",
-        "mode_a_status": "not_connected",
-        "mode_a_label": "MCP Gateway Ready (Not Connected)",
-        "capabilities": "Powers Wingmate's representative agents and orchestrator server-side. Consumer Gemini chat history is not read automatically.",
-        "sharing_scope": "Approved profile fields & structured agent turns",
+        "mode_a_label": "Direct connection available",
+        "capabilities": "Bring a profile in seconds or connect directly from ChatGPT. Never accesses past chats or shares your profile automatically.",
+        "sharing_scope": "Explicitly approved profile fields & introductions only",
     },
     {
         "id": "claude",
         "name": "Claude",
+        "tagline": "Anthropic",
         "icon": "🪶",
+        "direct_connect_supported": True,
+        "direct_connect_requires_app_steps": True,
+        "setup_url": "https://claude.ai/settings/connectors",
+        "setup_steps": [
+            "Copy your Wingmate setup link.",
+            "Open Claude settings → Connectors and add Wingmate using that link.",
+            "Sign in to your Wingmate account when Claude asks you to approve access.",
+            "Return here and click Verify connection.",
+        ],
         "mode_a_status": "not_connected",
-        "mode_a_label": "MCP Gateway Ready (Not Connected)",
-        "capabilities": "Compatible with Wingmate's local/HTTP MCP server (`mcp_stdio.py` or `/mcp`) for tool-based profile publishing and approvals.",
-        "sharing_scope": "Explicitly approved preferences & consent actions",
+        "mode_a_label": "Direct connection available",
+        "capabilities": "Bring a profile in seconds or connect directly from Claude. Never accesses past chats or shares your profile automatically.",
+        "sharing_scope": "Explicitly approved profile fields & consent actions only",
+    },
+    {
+        "id": "gemini",
+        "name": "Gemini",
+        "tagline": "Google",
+        "icon": "✨",
+        "direct_connect_supported": False,
+        "direct_connect_requires_app_steps": False,
+        "direct_connect_unavailable_reason": "Direct connection for Gemini isn’t ready yet. Bringing a profile from Gemini works right away—no API key or chat-history export needed.",
+        "mode_a_status": "profile_import_only",
+        "mode_a_label": "Profile import ready",
+        "capabilities": "Bring a short profile drafted by Gemini, edit it, and approve each field before sharing. Consumer Gemini chat history is never accessed.",
+        "sharing_scope": "Explicitly approved profile fields only",
     },
     {
         "id": "other",
-        "name": "Other AI Assistant",
+        "name": "Other",
+        "tagline": "Perplexity, Copilot, Grok, or any assistant",
         "icon": "🧩",
-        "mode_a_status": "portable",
-        "mode_a_label": "Portable Profile Mode",
-        "capabilities": "Works with any AI assistant via our standardised portable JSON prompt—copy, paste, review, and approve before sharing.",
-        "sharing_scope": "User-reviewed JSON only",
+        "direct_connect_supported": False,
+        "direct_connect_requires_app_steps": False,
+        "direct_connect_unavailable_reason": "Direct connection isn’t available for this assistant yet. Bringing a profile works with any AI—no API key or chat-history export needed.",
+        "mode_a_status": "profile_import_only",
+        "mode_a_label": "Profile import ready",
+        "capabilities": "Works with any AI assistant by copying one short prompt, pasting the draft, editing it, and approving each field before sharing.",
+        "sharing_scope": "User-approved fields only",
     },
 ]
 

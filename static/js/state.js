@@ -3,7 +3,14 @@
 export const state = {
   route: 'home',
   authTab: 'login', // 'login' | 'register'
-  myAiTab: 'mcp',
+  myAiStep: 'start', // 'start' | 'choose_ai' | 'choose_path' | 'import' | 'connect'
+  myAiProvider: null, // 'chatgpt' | 'claude' | 'gemini' | 'other'
+  myAiRawPaste: '',
+  myAiDraft: null, // { profile, warnings, approvedFields, isFreshImport }
+  myAiVerifyStatus: {}, // providerId -> { status, message }
+  myAiAdvancedOpen: false,
+  mcpRevealFreshToken: false,
+  mcpLocalProvider: 'claude',
   discoverTab: 'browse', // 'browse' | 'ai_chats' | 'hooman_chats' | 'matched'
   discoverSidebarOpen: true,
   matchedFilter: 'all', // 'all' | 'virtual_only' | 'contact_exchanged' | 'heart_to_heart' | 'messaging' | 'friends'
@@ -13,7 +20,8 @@ export const state = {
   swipedIds: [],
   activeConvId: null,
   activeHoomanSessionId: null,
-  mcpFreshToken: null,       // Shown once when user mints an MCP token in My AI
+  callVoiceEnabled: true,
+  mcpFreshToken: null,       // Shown masked by default when user mints a local token in Advanced
   mcpSelectedTool: 'find_candidates',
   mcpToolArgs: '{}',
   mcpLastResponse: '',

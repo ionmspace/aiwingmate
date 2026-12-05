@@ -22,7 +22,11 @@ from wingmate.game_engine import (
 )
 from wingmate.gemini_orchestrator import GeminiOrchestrator
 from wingmate.mcp_gateway import MCP_TOOL_DEFINITIONS, MCPGateway
-from wingmate.mini_games import handle_game_invite, handle_minigame_action
+from wingmate.mini_games import (
+    handle_game_invite,
+    handle_hooman_call,
+    handle_minigame_action,
+)
 from wingmate.schemas import extract_approved_profile, validate_and_normalize_profile
 from wingmate.seed_data import LANTERN_QUAY_LOCATIONS
 
@@ -594,6 +598,48 @@ class WingmateTests(unittest.TestCase):
         handle_minigame_action(world, "user_b", "springs", "float_lantern", {"wish": "Pour-over coffee by the lake"})
         self.assertEqual(len(world["completed_activities"]), before + 1)
 
+        # Hooman Call requires mutual messaging consent first
+        with self.assertRaises(PermissionError):
+            handle_hooman_call(world, "user_a", "start", {})
+
+        handle_connection_consent(world, "user_a", "request_messaging")
+        handle_connection_consent(world, "user_b", "request_messaging")
+
+        # Start call -> shy AI Wingmate pickup -> caller talks -> human jumps in -> end
+        handle_hooman_call(world, "user_a", "start", {})
+        self.assertEqual(world["extra_state"]["hooman_call"]["status"], "ringing")
+
+        handle_hooman_call(
+            world,
+            "user_b",
+            "ai_pickup",
+            {},
+            callee_profile=b,
+            caller_name="Maya",
+            orchestrator=self.orch,
+        )
+        call = world["extra_state"]["hooman_call"]
+        self.assertEqual(call["status"], "ai_wingmate")
+        self.assertTrue(call["transcript"][-1]["is_ai"])
+        self.assertIn("AI Wingmate", call["transcript"][-1]["text"])
+
+        handle_hooman_call(
+            world,
+            "user_a",
+            "talk",
+            {"text": "Haha hi! Tell Liam I loved our bowling game!"},
+            callee_profile=b,
+            caller_name="Maya",
+            orchestrator=self.orch,
+        )
+        self.assertEqual(len(call["transcript"]), 3)
+        self.assertTrue(call["transcript"][-1]["is_ai"])
+
+        handle_hooman_call(world, "user_b", "pickup_human", {})
+        self.assertEqual(call["status"], "live_human")
+        handle_hooman_call(world, "user_a", "end", {})
+        self.assertIsNone(world["extra_state"]["hooman_call"])
+
     def test_chatgpt_oauth_2_1_pkce_dcr_flow(self) -> None:
         app = WingmateApp(self.settings)
         handler_cls = make_handler(app)
@@ -702,6 +748,178 @@ class WingmateTests(unittest.TestCase):
             )
             self.assertEqual(status, 200)
             self.assertGreaterEqual(len(mcp_cands["result"]["structuredContent"]["candidates"]), 1)
+        finally:
+            app.db.close()
+
+    def test_my_ai_redesign_prompt_unapproved_parse_verify_and_revoke(self) -> None:
+        app = WingmateApp(self.settings)
+        handler_cls = make_handler(app)
+        try:
+            # Sign in as Maya
+            status, login = self._invoke_handler(
+                handler_cls, "POST", "/api/auth/demo-login", {"user_id": "user_a"}
+            )
+            self.assertEqual(status, 200)
+            web_headers = {"Authorization": f"Bearer {login['token']}"}
+
+            # 1. Bootstrap exposes exact prompt, provider order, and direct-connect capabilities
+            status, boot = self._invoke_handler(handler_cls, "GET", "/api/bootstrap", headers=web_headers)
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                boot["portable_prompt"],
+                "Draft a short dating profile from what I’ve chosen to tell you. "
+                "Include interests, values, and activities I enjoy. "
+                "Don’t infer deal-breakers or include private details, chat quotes, "
+                "medical history, or contact info. Leave anything uncertain blank.",
+            )
+            provider_ids = [p["id"] for p in boot["providers"]]
+            self.assertEqual(provider_ids, ["chatgpt", "claude", "gemini", "other"])
+            direct_map = {p["id"]: p["direct_connect_supported"] for p in boot["providers"]}
+            self.assertTrue(direct_map["chatgpt"])
+            self.assertTrue(direct_map["claude"])
+            self.assertFalse(direct_map["gemini"])
+            self.assertFalse(direct_map["other"])
+
+            # 2. Pasting a natural markdown reply parses cleanly, leaves blank dealbreakers empty,
+            # redacts PII, and does NOT auto-approve or overwrite the saved profile
+            before_profile = app.db.get_profile("user_a")
+            pasted = (
+                "### Short Dating Profile\n\n"
+                "**Interests:**\n- Stargazing\n- Indie cinema\n- maya@private.org\n\n"
+                "**Values:**\n- Kindness\n- Curiosity\n\n"
+                "**Activities I enjoy:**\n- Weekend hikes\n- Board games\n\n"
+                "**Deal-breakers:**\n(left blank)\n"
+            )
+            status, parsed = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/api/profile/parse",
+                {"raw_text": pasted, "age_eligibility_confirmed": True},
+                headers=web_headers,
+            )
+            self.assertEqual(status, 200)
+            self.assertFalse(parsed["saved"])
+            self.assertIn("Stargazing", parsed["profile"]["interests"])
+            self.assertIn("Kindness", parsed["profile"]["personal_values"])
+            self.assertIn("Weekend hikes", parsed["profile"]["preferred_shared_activities"])
+            self.assertEqual(parsed["profile"]["dealbreakers"], [])
+            self.assertNotIn("maya@private.org", " ".join(parsed["profile"]["interests"]))
+            # Parsed fields must NOT be auto-approved or auto-shared
+            self.assertNotIn("interests", parsed["approved_preview"])
+            self.assertNotIn("personal_values", parsed["approved_preview"])
+            # Saved profile in DB remains untouched until user explicitly approves
+            self.assertEqual(app.db.get_profile("user_a")["interests"], before_profile["interests"])
+
+            # 3. Direct connection verification:
+            # 3a. Unauthenticated request rejected
+            status, _ = self._invoke_handler(
+                handler_cls, "POST", "/api/ai/verify-connection", {"provider": "chatgpt"}
+            )
+            self.assertEqual(status, 401)
+
+            # 3b. Unsupported provider (gemini) rejected
+            status, _ = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/api/ai/verify-connection",
+                {"provider": "gemini"},
+                headers=web_headers,
+            )
+            self.assertEqual(status, 400)
+
+            # 3c. Before OAuth sign-in, verify returns connected=False
+            status, pre_verify = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/api/ai/verify-connection",
+                {"provider": "chatgpt"},
+                headers=web_headers,
+            )
+            self.assertEqual(status, 200)
+            self.assertFalse(pre_verify["connected"])
+            self.assertEqual(pre_verify["reason"], "not_signed_in")
+
+            # 3d. Simulate completed OAuth sign-in for ChatGPT (still unverified before check!)
+            oauth_sess = app.db.create_session(
+                user_id="user_a",
+                provider="chatgpt",
+                client_name="ChatGPT (OAuth)",
+                auth_method="oauth",
+            )
+            status, boot_pre = self._invoke_handler(handler_cls, "GET", "/api/bootstrap", headers=web_headers)
+            self.assertEqual(status, 200)
+            conns_pre = [c for c in boot_pre["connected_mcp_clients"] if c["provider"] == "chatgpt"]
+            self.assertEqual(len(conns_pre), 1)
+            self.assertFalse(conns_pre[0]["is_verified"])
+            # Masked token preview must NOT expose raw token prefix
+            self.assertTrue(conns_pre[0]["token_preview"].startswith("••••••••"))
+            self.assertNotIn(oauth_sess["token"][:10], json.dumps(boot_pre["connected_mcp_clients"]))
+
+            # 3e. Verify connection succeeds now and marks session verified
+            status, verified = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/api/ai/verify-connection",
+                {"provider": "chatgpt"},
+                headers=web_headers,
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(verified["connected"])
+            self.assertTrue(verified["verified"])
+
+            status, boot_post = self._invoke_handler(handler_cls, "GET", "/api/bootstrap", headers=web_headers)
+            conns_post = [c for c in boot_post["connected_mcp_clients"] if c["provider"] == "chatgpt"]
+            self.assertTrue(conns_post[0]["is_verified"])
+
+            # 3f. Revoke via opaque token_id removes access immediately
+            status, rev = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/api/mcp/revoke-token",
+                {"token_id": conns_post[0]["token_id"]},
+                headers=web_headers,
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(rev["revoked"])
+
+            status, denied = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/mcp",
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                headers={"Authorization": f"Bearer {oauth_sess['token']}"},
+            )
+            self.assertEqual(status, 401)
+            self.assertIn("error", denied)
+
+            # 4. Localhost requests report direct_connect_ready=False and offer profile import
+            local_req = (
+                "GET /api/bootstrap HTTP/1.1\r\n"
+                "Host: localhost:8080\r\n"
+                "Content-Length: 0\r\n\r\n"
+            ).encode("ascii")
+
+            class _LocalSock:
+                def __init__(self, data: bytes) -> None:
+                    self._in = io.BytesIO(data)
+                    self._out = io.BytesIO()
+
+                def makefile(self, mode: str, *_args, **_kwargs):
+                    return self._in if "r" in mode else self._out
+
+                def sendall(self, data: bytes) -> None:
+                    self._out.write(data)
+
+                def close(self) -> None:
+                    pass
+
+            lsock = _LocalSock(local_req)
+            handler_cls(lsock, ("127.0.0.1", 12345), None)
+            _, _, lbody = lsock._out.getvalue().decode("utf-8").partition("\r\n\r\n")
+            local_boot = json.loads(lbody)
+            self.assertTrue(local_boot["direct_connect_env"]["is_localhost"])
+            self.assertFalse(local_boot["direct_connect_env"]["direct_connect_ready"])
+            self.assertIn("localhost", local_boot["direct_connect_env"]["unavailable_reason"].lower())
         finally:
             app.db.close()
 

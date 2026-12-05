@@ -620,6 +620,17 @@ function renderHoomanChatsSection(boot, activeId, candidates, sessions) {
           </div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${
+            consent.messaging_unlocked && !activeSession.extra_state?.hooman_call
+              ? `<button
+                   class="btn btn-sm btn-primary"
+                   data-call-action="start"
+                   data-session-id="${escapeHtml(activeSession.session_id)}"
+                 >
+                   📞 Call ${escapeHtml(getFirstName(getUserLabel(boot, partnerId)))}
+                 </button>`
+              : ''
+          }
           <button class="btn btn-sm btn-sage" data-enter-session="${escapeHtml(activeSession.session_id)}">
             🏮 Play in Lantern Quay
           </button>
@@ -628,6 +639,12 @@ function renderHoomanChatsSection(boot, activeId, candidates, sessions) {
           </button>
         </div>
       </div>
+
+      ${
+        consent.messaging_unlocked && activeSession.extra_state?.hooman_call
+          ? renderHoomanCallCard(boot, activeSession, activeId, partnerId)
+          : ''
+      }
 
       ${
         consent.messaging_unlocked
@@ -716,6 +733,146 @@ function renderHoomanChatsSection(boot, activeId, candidates, sessions) {
           `
       }
     </section>
+  `;
+}
+
+function renderHoomanCallCard(boot, session, activeId, partnerId) {
+  const call = session.extra_state?.hooman_call;
+  if (!call) return '';
+  const sid = session.session_id;
+  const callerName = getFirstName(getUserLabel(boot, call.caller_id));
+  const calleeName = getFirstName(getUserLabel(boot, call.callee_id));
+  const isCallee = activeId === call.callee_id;
+  const lines = call.transcript || [];
+
+  if (call.status === 'ringing') {
+    return `
+      <div class="call-room-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
+          <div style="display:flex;align-items:center;gap:12px;">
+            <div class="call-ring-pulse">📞</div>
+            <div>
+              <h4>${isCallee ? `Incoming Call from ${escapeHtml(callerName)}!` : `Calling ${escapeHtml(calleeName)}...`}</h4>
+              <div style="font-size:0.84rem;color:#E2DAF5;">
+                ${
+                  isCallee
+                    ? 'Feeling a little shy? Your AI Wingmate can pick up transparently on speaker to break the ice!'
+                    : `Ringing ${escapeHtml(calleeName)}—they can answer directly or let their AI Wingmate warm up the call!`
+                }
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            ${
+              isCallee
+                ? `
+                  <button class="btn btn-sm btn-sage" data-call-action="pickup_human" data-session-id="${escapeHtml(sid)}">
+                    📞 Pick Up Myself
+                  </button>
+                  <button class="btn btn-sm btn-secondary" data-call-action="ai_pickup" data-session-id="${escapeHtml(sid)}">
+                    🙈 Too Shy! Let My AI Wingmate Answer
+                  </button>
+                  <button class="btn btn-sm btn-danger" data-call-action="decline" data-session-id="${escapeHtml(sid)}">
+                    👋 Later
+                  </button>
+                `
+                : `
+                  <button class="btn btn-sm btn-secondary" data-call-action="ai_pickup" data-session-id="${escapeHtml(sid)}" data-actor="${escapeHtml(call.callee_id)}">
+                    🙈 Demo: ${escapeHtml(calleeName)} is Shy (AI Wingmate Picks Up!)
+                  </button>
+                  <button class="btn btn-sm btn-outline" data-switch-user="${escapeHtml(call.callee_id)}" style="background:#FFFFFF;">
+                    Switch to ${escapeHtml(calleeName)} →
+                  </button>
+                  <button class="btn btn-sm btn-danger" data-call-action="cancel" data-session-id="${escapeHtml(sid)}">
+                    📵 Cancel
+                  </button>
+                `
+            }
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  const isAiHosting = call.status === 'ai_wingmate';
+  return `
+    <div class="call-room-card">
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+        <div>
+          <span class="pill-badge ${isAiHosting ? 'badge-peach' : 'badge-live'}">
+            ${
+              isAiHosting
+                ? `🤖 ${escapeHtml(calleeName)}'s AI Wingmate on Speaker (Transparent AI)`
+                : '📞 Live Human-to-Human Call'
+            }
+          </span>
+          <h4 style="margin-top:6px;">
+            ${
+              isAiHosting
+                ? `${escapeHtml(calleeName)} is listening in—AI Wingmate is breaking the ice!`
+                : `${escapeHtml(callerName)} &amp; ${escapeHtml(calleeName)} are connected live`
+            }
+          </h4>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-sm btn-outline" id="btn-toggle-call-voice" style="background:rgba(255,255,255,0.92);">
+            ${state.callVoiceEnabled ? '🔊 AI Voice On' : '🔇 AI Voice Off'}
+          </button>
+          ${
+            isAiHosting
+              ? `<button class="btn btn-sm btn-sage" data-call-action="pickup_human" data-session-id="${escapeHtml(sid)}" data-actor="${escapeHtml(call.callee_id)}">
+                   🎤 ${escapeHtml(calleeName)} Jumps In!
+                 </button>`
+              : ''
+          }
+          <button class="btn btn-sm btn-danger" data-call-action="end" data-session-id="${escapeHtml(sid)}">
+            📵 End Call
+          </button>
+        </div>
+      </div>
+
+      <div class="call-transcript">
+        ${lines
+          .map((l) => {
+            const speakerTag =
+              l.speaker === 'ai_wingmate'
+                ? `🤖 ${calleeName}'s AI Wingmate`
+                : l.speaker === 'system'
+                ? '✨ Call Update'
+                : `🎙️ ${getFirstName(getUserLabel(boot, l.speaker_id))}`;
+            return `
+              <div class="call-line ${l.is_ai ? 'call-line-ai' : 'call-line-human'}">
+                <div style="font-size:0.76rem;font-weight:700;color:#FFD89C;margin-bottom:2px;">
+                  ${escapeHtml(speakerTag)}
+                </div>
+                <div>${escapeHtml(l.text)}</div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <input
+          id="call-talk-input"
+          class="input"
+          style="flex:1;min-width:180px;"
+          placeholder="${
+            isAiHosting
+              ? `Say something to ${escapeHtml(calleeName)}'s AI Wingmate on speaker...`
+              : `Speak / send a live call note...`
+          }"
+        />
+        <button
+          class="btn btn-primary btn-sm"
+          id="btn-call-talk"
+          data-session-id="${escapeHtml(sid)}"
+        >
+          🎙️ Speak
+        </button>
+      </div>
+    </div>
   `;
 }
 

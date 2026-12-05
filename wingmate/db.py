@@ -141,6 +141,8 @@ class WingmateDB:
                     user_id TEXT NOT NULL,
                     provider TEXT NOT NULL,
                     client_name TEXT NOT NULL,
+                    auth_method TEXT NOT NULL DEFAULT 'manual_token',
+                    verified_at TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
                 );
 
@@ -219,6 +221,18 @@ class WingmateDB:
             if "extra_state_json" not in cols:
                 cur.execute(
                     "ALTER TABLE world_sessions ADD COLUMN extra_state_json TEXT NOT NULL DEFAULT '{}'"
+                )
+            sess_cols = {
+                r["name"]
+                for r in cur.execute("PRAGMA table_info(sessions)").fetchall()
+            }
+            if "auth_method" not in sess_cols:
+                cur.execute(
+                    "ALTER TABLE sessions ADD COLUMN auth_method TEXT NOT NULL DEFAULT 'manual_token'"
+                )
+            if "verified_at" not in sess_cols:
+                cur.execute(
+                    "ALTER TABLE sessions ADD COLUMN verified_at TEXT NOT NULL DEFAULT ''"
                 )
             self._conn.commit()
 
@@ -427,25 +441,42 @@ class WingmateDB:
             "file": self.db_path.name,
             "counts": counts,
         }
+    @staticmethod
+    def _token_id(token: str) -> str:
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+
+    @staticmethod
+    def _mask_token(token: str) -> str:
+        suffix = token[-4:] if len(token) >= 4 else "••••"
+        return f"••••••••{suffix}"
+
     def create_session(
-        self, user_id: str, provider: str = "web_demo", client_name: str = "Wingmate Web"
+        self,
+        user_id: str,
+        provider: str = "web_demo",
+        client_name: str = "Wingmate Web",
+        auth_method: str = "manual_token",
     ) -> dict[str, Any]:
         token = f"wm_{secrets.token_urlsafe(24)}"
         created = _now_iso()
         with self._lock:
             self._conn.execute(
                 """
-                INSERT INTO sessions (token, user_id, provider, client_name, created_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO sessions (token, user_id, provider, client_name, auth_method, verified_at, created_at)
+                VALUES (?, ?, ?, ?, ?, '', ?)
                 """,
-                (token, user_id, provider, client_name, created),
+                (token, user_id, provider, client_name, auth_method, created),
             )
             self._conn.commit()
         return {
             "token": token,
+            "token_id": self._token_id(token),
+            "token_preview": self._mask_token(token),
             "user_id": user_id,
             "provider": provider,
             "client_name": client_name,
+            "auth_method": auth_method,
+            "verified_at": "",
             "created_at": created,
         }
 
@@ -454,16 +485,57 @@ class WingmateDB:
             return None
         with self._lock:
             row = self._conn.execute(
-                "SELECT token, user_id, provider, client_name, created_at FROM sessions WHERE token = ?",
+                """
+                SELECT token, user_id, provider, client_name, auth_method, verified_at, created_at
+                FROM sessions WHERE token = ?
+                """,
                 (token,),
             ).fetchone()
         return dict(row) if row else None
+
+    def get_latest_provider_session(
+        self, user_id: str, provider: str, auth_method: str | None = None
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            if auth_method:
+                row = self._conn.execute(
+                    """
+                    SELECT token, user_id, provider, client_name, auth_method, verified_at, created_at
+                    FROM sessions
+                    WHERE user_id = ? AND provider = ? AND auth_method = ?
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                    """,
+                    (user_id, provider, auth_method),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    """
+                    SELECT token, user_id, provider, client_name, auth_method, verified_at, created_at
+                    FROM sessions
+                    WHERE user_id = ? AND provider = ?
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                    """,
+                    (user_id, provider),
+                ).fetchone()
+        return dict(row) if row else None
+
+    def mark_session_verified(self, token: str) -> str:
+        ts = _now_iso()
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sessions SET verified_at = ? WHERE token = ?",
+                (ts, token),
+            )
+            self._conn.commit()
+        return ts
 
     def get_connected_providers(self, user_id: str) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT token, provider, client_name, created_at
+                SELECT token, provider, client_name, auth_method, verified_at, created_at
                 FROM sessions
                 WHERE user_id = ? AND provider NOT IN ('web_demo', 'web_auth')
                 ORDER BY created_at DESC
@@ -474,9 +546,12 @@ class WingmateDB:
             {
                 "provider": r["provider"],
                 "client_name": r["client_name"],
+                "auth_method": r["auth_method"] or "manual_token",
+                "verified_at": r["verified_at"] or "",
+                "is_verified": bool(r["verified_at"]),
                 "created_at": r["created_at"],
-                "token_prefix": r["token"][:12],
-                "token_preview": f"{r['token'][:12]}...",
+                "token_id": self._token_id(r["token"]),
+                "token_preview": self._mask_token(r["token"]),
             }
             for r in rows
         ]
@@ -494,6 +569,38 @@ class WingmateDB:
             )
             self._conn.commit()
         return cur.rowcount > 0
+
+    def revoke_mcp_token_by_id(self, user_id: str, token_id: str) -> bool:
+        if not token_id:
+            return False
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT token FROM sessions
+                WHERE user_id = ? AND provider NOT IN ('web_demo', 'web_auth')
+                """,
+                (user_id,),
+            ).fetchall()
+            for r in rows:
+                if self._token_id(r["token"]) == token_id:
+                    self._conn.execute("DELETE FROM sessions WHERE token = ?", (r["token"],))
+                    self._conn.commit()
+                    return True
+        return False
+
+    def revoke_provider_sessions(self, user_id: str, provider: str) -> int:
+        if not provider:
+            return 0
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                DELETE FROM sessions
+                WHERE user_id = ? AND provider = ? AND provider NOT IN ('web_demo', 'web_auth')
+                """,
+                (user_id, provider),
+            )
+            self._conn.commit()
+        return int(cur.rowcount)
 
     # ------------------------------------------------------------------
     # OAuth 2.1 Clients & Authorization Codes (for ChatGPT / Remote MCP)

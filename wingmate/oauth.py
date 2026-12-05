@@ -178,13 +178,13 @@ def render_oauth_consent_html(
 </head>
 <body>
   <div class="card">
-    <div class="badge">🏮 Wingmate MCP OAuth 2.1</div>
+    <div class="badge">🏮 Wingmate Connection Consent</div>
     <h1>Connect {esc(client_name)} to Wingmate</h1>
-    <p>Sign in and approve scoped MCP access. Wingmate <strong>never</strong> requests your raw chat history or personal API keys.</p>
+    <p>Sign in to link {esc(client_name)} with Wingmate. Connecting <strong>never</strong> grants access to your past chats or permission to share a profile automatically.</p>
     <ul>
-      <li>Read &amp; update only your <strong>explicitly approved</strong> profile fields</li>
-      <li>Find eligible candidates &amp; run Wingmate AI introductions</li>
-      <li>Record your human approvals &amp; revoke permissions anytime</li>
+      <li>Only accesses profile fields you <strong>explicitly approve</strong></li>
+      <li>Never reads your chat history or requests personal API keys</li>
+      <li>You can verify or revoke this connection anytime in My AI</li>
     </ul>
     {err_html}
     <form method="POST" action="/oauth/authorize">

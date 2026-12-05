@@ -24,7 +24,11 @@ from wingmate.game_engine import (
 )
 from wingmate.gemini_orchestrator import GeminiOrchestrator
 from wingmate.mcp_gateway import MCP_TOOL_DEFINITIONS, MCPGateway
-from wingmate.mini_games import handle_game_invite, handle_minigame_action
+from wingmate.mini_games import (
+    handle_game_invite,
+    handle_hooman_call,
+    handle_minigame_action,
+)
 from wingmate.oauth import (
     DEFAULT_SCOPE,
     build_auth_server_metadata,
@@ -36,7 +40,11 @@ from wingmate.oauth import (
     resolve_client_and_redirect,
     verify_pkce_s256,
 )
-from wingmate.schemas import extract_approved_profile, validate_and_normalize_profile
+from wingmate.schemas import (
+    SHAREABLE_FIELDS,
+    extract_approved_profile,
+    validate_and_normalize_profile,
+)
 from wingmate.seed_data import (
     ASSISTANT_PROVIDERS,
     CINEMA_MOVIES,
@@ -130,6 +138,39 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                 or f"127.0.0.1:{app.settings.port}"
             )
             return f"{proto}://{host}"
+
+        def _connection_environment(self) -> dict[str, Any]:
+            origin = self._public_origin()
+            parsed_origin = urlparse(origin)
+            hostname = (parsed_origin.hostname or "").lower()
+            is_localhost = hostname in (
+                "localhost",
+                "127.0.0.1",
+                "0.0.0.0",
+                "::1",
+            ) or hostname.endswith(".local")
+            is_https = parsed_origin.scheme == "https"
+            direct_connect_ready = is_https and not is_localhost
+            if is_localhost:
+                unavailable_reason = (
+                    "Wingmate is currently running on localhost, so external AI apps can’t reach it directly. "
+                    "Bring your profile from your AI right away instead—or open Advanced for local setup."
+                )
+            elif not is_https:
+                unavailable_reason = (
+                    "Direct connection requires a secure HTTPS address. "
+                    "Bring your profile from your AI right away instead."
+                )
+            else:
+                unavailable_reason = ""
+            return {
+                "public_origin": origin,
+                "mcp_endpoint": f"{origin}/mcp",
+                "is_localhost": is_localhost,
+                "is_https": is_https,
+                "direct_connect_ready": direct_connect_ready,
+                "unavailable_reason": unavailable_reason,
+            }
 
         def _read_raw_body(self) -> bytes:
             length = int(self.headers.get("Content-Length", "0") or "0")
@@ -294,6 +335,7 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                         "standard_threshold": app.settings.adventure_threshold,
                         "max_agent_turns": app.settings.max_agent_turns,
                         "providers": ASSISTANT_PROVIDERS,
+                        "direct_connect_env": self._connection_environment(),
                         "connected_mcp_clients": app.db.get_connected_providers(user_id),
                         "mcp_tools": MCP_TOOL_DEFINITIONS,
                         "mcp_stdio_path": str((BASE_DIR / "mcp_stdio.py").resolve()).replace("\\", "/"),
@@ -544,6 +586,7 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                         user_id=record["user_id"],
                         provider=provider,
                         client_name=f"{client_name} (OAuth)",
+                        auth_method="oauth",
                     )
                     self._send_json(
                         200,
@@ -598,6 +641,7 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                         user_id=user_id,
                         provider=provider,
                         client_name=client_name or "External MCP Client",
+                        auth_method="manual_token",
                     )
                     self._send_json(
                         200,
@@ -608,9 +652,136 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                     )
                     return
 
+                if path == "/api/ai/verify-connection":
+                    auth_sess = self._authenticated_session()
+                    if not auth_sess:
+                        self._send_json(
+                            401,
+                            {
+                                "connected": False,
+                                "verified": False,
+                                "error": "Please sign in to Wingmate before verifying a connection.",
+                            },
+                        )
+                        return
+                    provider = str(body.get("provider", "")).strip().lower()
+                    prov_meta = next(
+                        (p for p in ASSISTANT_PROVIDERS if p["id"] == provider), None
+                    )
+                    if not prov_meta or not prov_meta.get("direct_connect_supported"):
+                        self._send_json(
+                            400,
+                            {
+                                "connected": False,
+                                "verified": False,
+                                "error": "Direct connection is not available for this AI provider.",
+                            },
+                        )
+                        return
+
+                    env = self._connection_environment()
+                    conn_sess = app.db.get_latest_provider_session(
+                        auth_sess["user_id"], provider, auth_method="oauth"
+                    )
+                    if not conn_sess:
+                        if not env["direct_connect_ready"]:
+                            self._send_json(
+                                200,
+                                {
+                                    "connected": False,
+                                    "verified": False,
+                                    "reason": "localhost" if env["is_localhost"] else "not_ready",
+                                    "message": env["unavailable_reason"],
+                                },
+                            )
+                            return
+                        self._send_json(
+                            200,
+                            {
+                                "connected": False,
+                                "verified": False,
+                                "reason": "not_signed_in",
+                                "message": (
+                                    f"We haven’t seen a sign-in from {prov_meta['name']} yet. "
+                                    f"Add the setup link in {prov_meta['name']}, sign in to Wingmate when prompted, "
+                                    "then click Verify connection again."
+                                ),
+                            },
+                        )
+                        return
+
+                    # Run a live, read-only connection check with the OAuth token
+                    init_res = app.mcp.handle_jsonrpc(
+                        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                        auth_token=conn_sess["token"],
+                    )
+                    tools_res = app.mcp.handle_jsonrpc(
+                        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+                        auth_token=conn_sess["token"],
+                    )
+                    perm_res = app.mcp.handle_jsonrpc(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 3,
+                            "method": "tools/call",
+                            "params": {"name": "get_sharing_permissions", "arguments": {}},
+                        },
+                        auth_token=conn_sess["token"],
+                    )
+                    perm_uid = (
+                        ((perm_res or {}).get("result") or {})
+                        .get("structuredContent", {})
+                        .get("user_id")
+                    )
+                    check_ok = (
+                        bool(init_res and "result" in init_res)
+                        and bool(tools_res and "result" in tools_res)
+                        and bool(perm_res and "result" in perm_res)
+                        and perm_uid == auth_sess["user_id"]
+                    )
+                    if not check_ok:
+                        self._send_json(
+                            200,
+                            {
+                                "connected": False,
+                                "verified": False,
+                                "reason": "check_failed",
+                                "message": (
+                                    f"The connection check for {prov_meta['name']} didn’t succeed. "
+                                    "Try revoking access and signing in again, or bring your profile instead."
+                                ),
+                            },
+                        )
+                        return
+
+                    verified_at = app.db.mark_session_verified(conn_sess["token"])
+                    self._send_json(
+                        200,
+                        {
+                            "connected": True,
+                            "verified": True,
+                            "provider": provider,
+                            "client_name": conn_sess["client_name"],
+                            "verified_at": verified_at,
+                            "token_id": app.db._token_id(conn_sess["token"]),
+                            "token_preview": app.db._mask_token(conn_sess["token"]),
+                            "message": f"{prov_meta['name']} is connected and verified.",
+                        },
+                    )
+                    return
+
                 if path == "/api/mcp/revoke-token":
+                    token_id = str(body.get("token_id", "")).strip()
                     prefix = str(body.get("token_prefix", "")).strip()
-                    revoked = app.db.revoke_mcp_token_by_prefix(user_id, prefix)
+                    provider = str(body.get("provider", "")).strip().lower()
+                    if token_id:
+                        revoked = app.db.revoke_mcp_token_by_id(user_id, token_id)
+                    elif prefix:
+                        revoked = app.db.revoke_mcp_token_by_prefix(user_id, prefix)
+                    elif provider:
+                        revoked = app.db.revoke_provider_sessions(user_id, provider) > 0
+                    else:
+                        revoked = False
                     self._send_json(200, {"revoked": revoked})
                     return
 
@@ -626,6 +797,7 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                         user_id=user["user_id"],
                         provider="web_auth",
                         client_name="Wingmate Web",
+                        auth_method="web_auth",
                     )
                     self._send_json(
                         200,
@@ -642,6 +814,7 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                         user_id=user["user_id"],
                         provider="web_auth",
                         client_name="Wingmate Web",
+                        auth_method="web_auth",
                     )
                     self._send_json(
                         200,
@@ -658,6 +831,7 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                         user_id=user["user_id"],
                         provider="web_demo",
                         client_name="Wingmate Demo Switcher",
+                        auth_method="web_demo",
                     )
                     self._send_json(
                         200,
@@ -678,17 +852,31 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                     draft, parse_source = app.orchestrator.parse_ai_reply_to_profile(
                         raw_text, existing=existing, age_confirmed=age_confirmed
                     )
+                    # Keep every parsed field unapproved & unshared until the user edits and explicitly approves it
+                    draft_prov: dict[str, str] = {}
+                    draft_field_perms: dict[str, bool] = {}
+                    for field in SHAREABLE_FIELDS:
+                        has_val = bool(draft.get(field))
+                        draft_prov[field] = "tentative" if has_val else "unknown"
+                        draft_field_perms[field] = False
+                    draft["information_provenance"] = draft_prov
+                    draft["sharing_permissions"] = {
+                        "allow_matchmaking": True,
+                        "allow_agent_conversations": True,
+                        "allow_virtual_world": True,
+                        "fields": draft_field_perms,
+                    }
                     normalized, warnings = validate_and_normalize_profile(
                         draft, user_id=user_id, existing=existing
                     )
-                    saved = app.db.save_profile(normalized)
                     self._send_json(
                         200,
                         {
-                            "profile": saved,
-                            "approved_preview": extract_approved_profile(saved),
+                            "profile": normalized,
+                            "approved_preview": extract_approved_profile(normalized),
                             "warnings": warnings,
                             "parse_source": parse_source,
+                            "saved": False,
                         },
                     )
                     return
@@ -1049,6 +1237,52 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                         action,
                         body,
                         app.settings.demo_adventure_threshold,
+                    )
+                    saved = app.db.update_world_session(updated)
+                    self._send_json(
+                        200,
+                        {
+                            "world_session": app.db.redact_world_for_viewer(
+                                saved, user_id, app.settings.demo_adventure_threshold
+                            )
+                        },
+                    )
+                    return
+
+                if path == "/api/world/call":
+                    session_id = str(body.get("session_id", "")).strip()
+                    action = str(body.get("action", "")).strip()
+                    actor = str(body.get("actor_user_id", user_id)).strip() or user_id
+                    session = app.db.get_world_session(session_id)
+                    if not session or user_id not in (
+                        session["user_a_id"],
+                        session["user_b_id"],
+                    ):
+                        raise PermissionError("Session not accessible.")
+                    existing_call = session.get("extra_state", {}).get("hooman_call")
+                    callee_id = (
+                        existing_call["callee_id"]
+                        if existing_call
+                        else (
+                            session["user_b_id"]
+                            if actor == session["user_a_id"]
+                            else session["user_a_id"]
+                        )
+                    )
+                    caller_id = (
+                        existing_call["caller_id"] if existing_call else actor
+                    )
+                    callee_prof = app.db.get_profile(callee_id)
+                    caller_prof = app.db.get_profile(caller_id)
+                    caller_name = (caller_prof or {}).get("display_name", caller_id)
+                    updated = handle_hooman_call(
+                        session,
+                        actor,
+                        action,
+                        body,
+                        callee_profile=callee_prof,
+                        caller_name=caller_name,
+                        orchestrator=app.orchestrator,
                     )
                     saved = app.db.update_world_session(updated)
                     self._send_json(

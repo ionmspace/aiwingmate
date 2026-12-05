@@ -245,15 +245,47 @@ def extract_approved_profile(profile: dict[str, Any]) -> dict[str, Any]:
     return approved
 
 
+BLANK_PLACEHOLDERS = {
+    "",
+    "-",
+    "—",
+    "–",
+    "blank",
+    "[blank]",
+    "(blank)",
+    "left blank",
+    "[left blank]",
+    "(left blank)",
+    "none",
+    "n/a",
+    "na",
+    "not specified",
+    "not mentioned",
+    "uncertain",
+    "unknown",
+    "tbd",
+    "skip",
+}
+
+
+def _is_blank_value(value: str) -> bool:
+    cleaned = re.sub(r"^[\[\(]+|[\]\)]+$", "", str(value or "").strip()).strip().lower().rstrip(".")
+    return cleaned in BLANK_PLACEHOLDERS or cleaned.startswith("left blank") or cleaned.startswith("not enough info")
+
+
+def _strip_markdown_decor(text: str) -> str:
+    return re.sub(r"^[#>*\s_]+|[*_\s]+$", "", str(text or "")).strip()
+
+
 def extract_json_or_structured_from_text(
     raw_text: str,
     existing: dict[str, Any] | None = None,
     age_confirmed: bool = True,
 ) -> dict[str, Any]:
-    """Parse raw AI reply (JSON, fenced JSON, chatty wrapper, or plain bullet text) into a profile dict."""
+    """Parse raw AI reply (JSON, markdown headings, bullet lists, or short prose) into a reviewable draft."""
     text = str(raw_text or "").strip()
     if not text:
-        raise ValueError("Please paste a reply from your AI first.")
+        raise ValueError("Please paste the draft from your AI first.")
 
     # 1) Direct JSON or JSON inside markdown/chatty wrapper
     candidates = [text]
@@ -274,65 +306,136 @@ def extract_json_or_structured_from_text(
         except json.JSONDecodeError:
             continue
 
-    # 2) Plain-text / bullet-point fallback parser for non-technical users
+    # 2) Plain-text / Markdown / bullet-point parser for natural dating profile drafts
     base = dict(existing or {})
     draft: dict[str, Any] = {
         "display_name": base.get("display_name", "Wingmate Member"),
         "age_eligibility_confirmed": age_confirmed,
-        "relationship_intentions": base.get("relationship_intentions", ""),
+        "relationship_intentions": "",
         "interests": [],
         "hobbies": [],
+        "intellectual_interests": [],
         "preferred_shared_activities": [],
+        "lifestyle_preferences": [],
+        "communication_preferences": [],
         "personal_values": [],
+        "explicit_relationship_preferences": [],
         "user_defined_boundaries": [],
         "dealbreakers": [],
+        "unknown_or_unconfirmed": [],
         "information_provenance": {},
     }
 
-    label_map = {
-        "name": "display_name",
-        "nickname": "display_name",
-        "alias": "display_name",
-        "intentions": "relationship_intentions",
-        "looking for": "relationship_intentions",
-        "relationship": "relationship_intentions",
-        "interests": "interests",
-        "likes": "interests",
-        "hobbies": "hobbies",
-        "activities": "preferred_shared_activities",
-        "values": "personal_values",
-        "boundaries": "user_defined_boundaries",
-        "dealbreakers": "dealbreakers",
-    }
+    # Ordered longest/most-specific keys first so e.g. "activities i enjoy" matches cleanly
+    label_map: list[tuple[str, str]] = [
+        ("activities i enjoy", "preferred_shared_activities"),
+        ("favorite activities", "preferred_shared_activities"),
+        ("favourite activities", "preferred_shared_activities"),
+        ("shared activities", "preferred_shared_activities"),
+        ("things i enjoy", "preferred_shared_activities"),
+        ("activities", "preferred_shared_activities"),
+        ("display name", "display_name"),
+        ("nickname", "display_name"),
+        ("alias", "display_name"),
+        ("name", "display_name"),
+        ("relationship intentions", "relationship_intentions"),
+        ("looking for", "relationship_intentions"),
+        ("intentions", "relationship_intentions"),
+        ("hoping to find", "relationship_intentions"),
+        ("relationship", "relationship_intentions"),
+        ("intellectual interests", "intellectual_interests"),
+        ("interests", "interests"),
+        ("passions", "interests"),
+        ("likes", "interests"),
+        ("hobbies", "hobbies"),
+        ("pastimes", "hobbies"),
+        ("personal values", "personal_values"),
+        ("core values", "personal_values"),
+        ("values", "personal_values"),
+        ("what matters", "personal_values"),
+        ("communication", "communication_preferences"),
+        ("lifestyle", "lifestyle_preferences"),
+        ("boundaries", "user_defined_boundaries"),
+        ("deal-breakers", "dealbreakers"),
+        ("dealbreakers", "dealbreakers"),
+    ]
 
+    def match_field_heading(label: str) -> str | None:
+        key_norm = _strip_markdown_decor(label).lower().rstrip(":").strip()
+        if not key_norm or len(key_norm) > 48:
+            return None
+        for needle, target_field in label_map:
+            if needle in key_norm:
+                return target_field
+        return None
+
+    def append_field_value(target_field: str, raw_val: str) -> None:
+        val = _strip_markdown_decor(raw_val)
+        if _is_blank_value(val):
+            return
+        if target_field in ("display_name", "relationship_intentions"):
+            if target_field == "relationship_intentions" and draft[target_field]:
+                draft[target_field] = f"{draft[target_field]} {val}".strip()
+            else:
+                draft[target_field] = val
+        else:
+            items = [
+                _strip_markdown_decor(x)
+                for x in re.split(r"[,;/•]", val)
+                if not _is_blank_value(_strip_markdown_decor(x))
+            ]
+            draft[target_field].extend(items)
+        draft["information_provenance"][target_field] = "tentative"
+
+    current_section: str | None = None
     unmatched_lines: list[str] = []
+
     for raw_line in text.splitlines():
-        line = re.sub(r"^[\s\-*•\d.)]+", "", raw_line).strip()
+        stripped_raw = raw_line.strip()
+        if not stripped_raw:
+            continue
+        # Remove leading list markers / markdown headings
+        is_bullet = bool(re.match(r"^\s*[-*•]\s+|\s*\d+[.)]\s+", raw_line))
+        line = re.sub(r"^[\s\-*•\d.)]+", "", stripped_raw).strip()
         if not line:
             continue
-        matched = False
-        if ":" in line:
-            head, tail = line.split(":", 1)
-            key_norm = head.strip().lower()
-            for needle, target_field in label_map.items():
-                if needle in key_norm:
-                    val = tail.strip()
-                    if target_field in ("display_name", "relationship_intentions"):
-                        draft[target_field] = val
-                    else:
-                        items = [x.strip() for x in re.split(r"[,;/]", val) if x.strip()]
-                        draft[target_field].extend(items)
-                    draft["information_provenance"][target_field] = "tentative"
-                    matched = True
-                    break
-        if not matched:
-            unmatched_lines.append(line)
 
-    if unmatched_lines and not draft["interests"]:
-        # Split sentences/phrases into interests so a casual paragraph still works smoothly
+        # Check "Label: Value" or "**Label:** Value"
+        clean_for_colon = re.sub(r"\*\*([^*]+)\*\*", r"\1", line)
+        if ":" in clean_for_colon:
+            head, tail = clean_for_colon.split(":", 1)
+            target_field = match_field_heading(head)
+            if target_field:
+                current_section = target_field
+                if tail.strip():
+                    append_field_value(target_field, tail)
+                continue
+
+        # Check standalone Markdown heading like "### Interests" or "**Values**"
+        heading_field = match_field_heading(line) if not is_bullet else None
+        if heading_field and len(line) <= 48:
+            current_section = heading_field
+            continue
+
+        # Collect bullet / continuation lines into the active section
+        if current_section:
+            if not _is_blank_value(line):
+                append_field_value(current_section, line)
+            continue
+
+        unmatched_lines.append(_strip_markdown_decor(line))
+
+    if unmatched_lines and not draft["interests"] and not draft["personal_values"] and not draft["preferred_shared_activities"]:
+        # Casual paragraph without section headers: place cleanly under interests for user review
         joined = " ".join(unmatched_lines)
-        draft["interests"] = [p.strip() for p in re.split(r"[,;.]", joined) if len(p.strip()) > 2][:6]
-        draft["information_provenance"]["interests"] = "tentative"
+        items = [
+            p.strip()
+            for p in re.split(r"[,;.]", joined)
+            if len(p.strip()) > 2 and not _is_blank_value(p.strip())
+        ][:6]
+        if items:
+            draft["interests"] = items
+            draft["information_provenance"]["interests"] = "tentative"
 
     return draft
 

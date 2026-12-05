@@ -162,6 +162,8 @@ def ensure_extra_state(session: dict[str, Any]) -> dict[str, Any]:
     extra = session.setdefault("extra_state", {})
     if "pending_invite" not in extra:
         extra["pending_invite"] = None
+    if "hooman_call" not in extra:
+        extra["hooman_call"] = None
     mg = extra.setdefault("mini_games", {})
     for key, val in defaults["mini_games"].items():
         if key not in mg:
@@ -558,3 +560,120 @@ def handle_minigame_action(
             return session
 
     raise ValueError(f"Unsupported action '{action}' for mini-game '{game_id}'.")
+
+
+def handle_hooman_call(
+    session: dict[str, Any],
+    actor_id: str,
+    action: str,
+    payload: dict[str, Any],
+    *,
+    callee_profile: dict[str, Any] | None = None,
+    caller_name: str = "",
+    orchestrator: Any = None,
+) -> dict[str, Any]:
+    """Manage a playful Hooman Chat voice/icebreaker call with optional shy AI Wingmate pickup."""
+    ua = session["user_a_id"]
+    ub = session["user_b_id"]
+    if actor_id not in (ua, ub):
+        raise PermissionError("Not a participant in this session.")
+
+    if not session.get("connection_consent", {}).get("messaging_unlocked"):
+        raise PermissionError("Both humans must consent to private messaging before calling.")
+
+    extra = ensure_extra_state(session)
+    partner_id = ub if actor_id == ua else ua
+    call = extra.get("hooman_call")
+
+    if action == "start":
+        extra["hooman_call"] = {
+            "status": "ringing",  # ringing | ai_wingmate | live_human
+            "caller_id": actor_id,
+            "callee_id": partner_id,
+            "answered_by": None,
+            "ai_source": None,
+            "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "transcript": [],
+        }
+        return session
+
+    if action in ("cancel", "decline", "end"):
+        extra["hooman_call"] = None
+        return session
+
+    if not call:
+        raise ValueError("No active call right now.")
+
+    if action == "pickup_human":
+        call["status"] = "live_human"
+        call["answered_by"] = "human"
+        call["transcript"].append(
+            {
+                "speaker": "system",
+                "speaker_id": actor_id,
+                "text": "📞 Connected directly! Both humans are on the call now.",
+                "is_ai": False,
+            }
+        )
+        return session
+
+    if action == "ai_pickup":
+        if not callee_profile or not orchestrator:
+            raise ValueError("AI Wingmate pickup requires callee profile and orchestrator.")
+        reply_info = orchestrator.generate_shy_wingmate_call_reply(
+            callee_profile,
+            caller_name=caller_name,
+            caller_line="",
+            transcript=call.get("transcript", []),
+        )
+        call["status"] = "ai_wingmate"
+        call["answered_by"] = "ai_wingmate"
+        call["ai_source"] = reply_info["source"]
+        call["transcript"].append(
+            {
+                "speaker": "ai_wingmate",
+                "speaker_id": call["callee_id"],
+                "text": reply_info["reply"],
+                "is_ai": True,
+            }
+        )
+        return session
+
+    if action == "talk":
+        text, _ = sanitize_text(payload.get("text", ""), max_len=320)
+        if not text:
+            raise ValueError("Say something first!")
+        call["transcript"].append(
+            {
+                "speaker": "human",
+                "speaker_id": actor_id,
+                "text": text,
+                "is_ai": False,
+            }
+        )
+        # If AI Wingmate is hosting the shy call and the caller speaks, AI Wingmate replies warmly
+        if (
+            call["status"] == "ai_wingmate"
+            and actor_id == call["caller_id"]
+            and callee_profile
+            and orchestrator
+        ):
+            reply_info = orchestrator.generate_shy_wingmate_call_reply(
+                callee_profile,
+                caller_name=caller_name,
+                caller_line=text,
+                transcript=call["transcript"],
+            )
+            call["ai_source"] = reply_info["source"]
+            call["transcript"].append(
+                {
+                    "speaker": "ai_wingmate",
+                    "speaker_id": call["callee_id"],
+                    "text": reply_info["reply"],
+                    "is_ai": True,
+                }
+            )
+        return session
+
+    raise ValueError(f"Unknown call action: {action}")
+

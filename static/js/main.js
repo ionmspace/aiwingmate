@@ -12,7 +12,7 @@ import { drawBowlingCanvas } from './components/bowling.js';
 import { renderConnections } from './components/connections.js';
 import { renderDiscover } from './components/discover.js';
 import { renderHome } from './components/home.js';
-import { renderMyAi } from './components/my_ai.js';
+import { PROFILE_REVIEW_FIELDS, renderMyAi } from './components/my_ai.js';
 import { renderHeader } from './components/navbar.js';
 import { renderProfile } from './components/profile.js';
 import { renderVirtualWorld } from './components/world_map.js';
@@ -236,6 +236,7 @@ function bindEvents() {
       state.swipedIds = [];
       state.activeConvId = null;
       state.activeHoomanSessionId = null;
+      resetMyAiLocalState();
       await refreshBootstrap();
       showToast(`Switched active session to ${el.textContent.trim()}`);
     });
@@ -251,6 +252,7 @@ function bindEvents() {
     state.swipedIds = [];
     state.activeConvId = null;
     state.activeHoomanSessionId = null;
+    resetMyAiLocalState();
     state.route = 'home';
     await refreshBootstrap();
     showToast('Signed out.');
@@ -261,6 +263,7 @@ function bindEvents() {
     state.swipedIds = [];
     state.activeConvId = null;
     state.activeHoomanSessionId = null;
+    resetMyAiLocalState();
     state.runningChats = {};
     state.matchedFilter = 'all';
     state.discoverTab = 'browse';
@@ -278,55 +281,165 @@ function bindEvents() {
   });
 
   // My AI handlers
+  document.getElementById('btn-bring-my-ai')?.addEventListener('click', () => {
+    state.myAiStep = 'choose_ai';
+    render();
+  });
+
+  document.querySelectorAll('[data-myai-step]').forEach((el) => {
+    el.addEventListener('click', () => {
+      state.myAiStep = el.dataset.myaiStep;
+      render();
+    });
+  });
+
+  document.querySelectorAll('[data-pick-ai]').forEach((el) => {
+    el.addEventListener('click', () => {
+      state.myAiProvider = el.dataset.pickAi;
+      state.myAiStep = 'choose_path';
+      render();
+    });
+  });
+
   document.getElementById('btn-copy-prompt')?.addEventListener('click', async () => {
     const text = state.bootstrap.portable_prompt;
+    const provName =
+      (state.bootstrap.providers || []).find((p) => p.id === state.myAiProvider)?.name || 'your AI';
     try {
       await navigator.clipboard.writeText(text);
-      showToast('Intro question copied! Paste it into ChatGPT, Gemini, or Claude.');
+      showToast(`Prompt copied! Paste it into ${provName}.`);
     } catch {
-      showToast('Open "Peek at the question" to copy it directly.');
+      showToast('Select and copy the prompt box directly.');
     }
+  });
+
+  document.getElementById('import-reply-input')?.addEventListener('input', (e) => {
+    state.myAiRawPaste = e.target.value;
   });
 
   document.getElementById('btn-load-sample-reply')?.addEventListener('click', () => {
     const box = document.getElementById('import-reply-input');
-    const p = state.bootstrap.demo_profiles?.[state.bootstrap.active_user_id];
+    const p = state.bootstrap.demo_profiles?.[state.bootstrap.active_user_id] || state.bootstrap.profile;
     if (box && p) {
-      box.value =
-        `Name: ${p.display_name}\n` +
-        `Looking for: ${p.relationship_intentions}\n` +
-        `Interests: ${(p.interests || []).join(', ')}\n` +
-        `Hobbies: ${(p.hobbies || []).join(', ')}\n` +
-        `Favourite activities: ${(p.preferred_shared_activities || []).join(', ')}\n` +
-        `Values: ${(p.personal_values || []).join(', ')}`;
-      showToast('Filled demo example—click "Turn Reply into My Profile" to test!');
+      const sample =
+        `Interests:\n- ${(p.interests || ['astronomy', 'nature walks', 'indie films']).join('\n- ')}\n\n` +
+        `Values:\n- ${(p.personal_values || ['empathy', 'curiosity', 'kindness']).join('\n- ')}\n\n` +
+        `Activities I enjoy:\n- ${(p.preferred_shared_activities || ['cooperative games', 'coffee walks']).join('\n- ')}\n\n` +
+        `Looking for: ${p.relationship_intentions || 'A genuine, low-pressure connection.'}\n\n` +
+        `Deal-breakers: (left blank)`;
+      box.value = sample;
+      state.myAiRawPaste = sample;
+      showToast('Example reply loaded — click "Review draft fields" to edit and approve each field.');
     }
   });
 
   document.getElementById('btn-parse-reply')?.addEventListener('click', async () => {
     const rawText = document.getElementById('import-reply-input')?.value || '';
+    state.myAiRawPaste = rawText;
     const ageOk = Boolean(document.getElementById('myai-age-18')?.checked ?? true);
     try {
-      showToast('Reading and organizing your AI reply...');
+      showToast('Organizing your draft (nothing is shared yet)...');
       const res = await apiPost('/api/profile/parse', {
         raw_text: rawText,
         age_eligibility_confirmed: ageOk,
       });
-      await refreshBootstrap();
-      const warnBox = document.getElementById('import-warnings');
-      if (warnBox && res.warnings?.length) {
-        warnBox.innerHTML = `<div class="pill-badge badge-peach">${res.warnings.join(' ')}</div>`;
-      }
-      showToast('Profile filled below! Review anything you want and click Approve.');
+      state.myAiDraft = {
+        profile: res.profile,
+        warnings: res.warnings || [],
+        approvedFields: {}, // Every newly parsed field starts unchecked until explicitly approved
+        isFreshImport: true,
+      };
+      render();
+      showToast('Draft ready below! Edit anything and check each field you want to share.');
     } catch (err) {
       showToast(err.message);
     }
+  });
+
+  document.getElementById('btn-edit-current-profile')?.addEventListener('click', () => {
+    const existing = structuredClone(state.bootstrap.profile || {});
+    const prov = existing.information_provenance || {};
+    const fields = existing.sharing_permissions?.fields || {};
+    const approvedFields = {};
+    for (const f of PROFILE_REVIEW_FIELDS) {
+      const val = existing[f.key];
+      const hasVal = Array.isArray(val) ? val.length > 0 : Boolean(String(val || '').trim());
+      approvedFields[f.key] = hasVal && prov[f.key] === 'approved' && Boolean(fields[f.key]);
+    }
+    state.myAiDraft = {
+      profile: existing,
+      warnings: [],
+      approvedFields,
+      isFreshImport: false,
+    };
+    render();
+  });
+
+  const syncMyAiFieldVisuals = () => {
+    if (!state.myAiDraft) return;
+    let filledCount = 0;
+    let approvedCount = 0;
+    for (const f of PROFILE_REVIEW_FIELDS) {
+      const inputEl = document.querySelector(`[data-myai-input="${f.key}"]`);
+      const chkEl = document.querySelector(`[data-myai-approve="${f.key}"]`);
+      const badgeEl = document.querySelector(`[data-field-badge="${f.key}"]`);
+      const cardEl = document.querySelector(`[data-field-card="${f.key}"]`);
+      const raw = (inputEl?.value || '').trim();
+      const hasVal = Boolean(raw);
+      if (chkEl) {
+        chkEl.disabled = !hasVal;
+        if (!hasVal) {
+          chkEl.checked = false;
+          state.myAiDraft.approvedFields[f.key] = false;
+        }
+      }
+      const isApproved = hasVal && Boolean(chkEl?.checked);
+      if (hasVal) filledCount += 1;
+      if (isApproved) approvedCount += 1;
+      if (cardEl) cardEl.classList.toggle('is-approved', isApproved);
+      if (badgeEl) {
+        badgeEl.className = `pill-badge ${isApproved ? 'badge-sage' : hasVal ? 'badge-peach' : 'badge-lavender'}`;
+        badgeEl.textContent = isApproved ? 'Approved to share' : hasVal ? 'Not shared yet' : 'Blank';
+      }
+    }
+    const summaryEl = document.getElementById('myai-approval-summary');
+    if (summaryEl) {
+      summaryEl.className = `pill-badge ${approvedCount > 0 ? 'badge-sage' : 'badge-peach'}`;
+      summaryEl.textContent = `${approvedCount} of ${filledCount} filled ${filledCount === 1 ? 'field' : 'fields'} approved`;
+    }
+  };
+
+  document.querySelectorAll('[data-myai-input]').forEach((el) => {
+    el.addEventListener('input', () => {
+      if (!state.myAiDraft) return;
+      const key = el.dataset.myaiInput;
+      const type = el.dataset.fieldType;
+      state.myAiDraft.profile[key] =
+        type === 'list'
+          ? el.value
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : el.value;
+      syncMyAiFieldVisuals();
+    });
+  });
+
+  document.querySelectorAll('[data-myai-approve]').forEach((el) => {
+    el.addEventListener('change', () => {
+      if (!state.myAiDraft) return;
+      state.myAiDraft.approvedFields[el.dataset.myaiApprove] = el.checked;
+      syncMyAiFieldVisuals();
+    });
   });
 
   document.querySelectorAll('[data-pick-avatar]').forEach((el) => {
     el.addEventListener('click', () => {
       const hidden = document.getElementById('myai-avatar-emoji');
       if (hidden) hidden.value = el.dataset.pickAvatar;
+      if (state.myAiDraft?.profile) {
+        state.myAiDraft.profile.avatar_emoji = el.dataset.pickAvatar;
+      }
       document.querySelectorAll('[data-pick-avatar]').forEach((btn) => {
         btn.classList.remove('btn-primary');
         btn.classList.add('btn-outline');
@@ -339,101 +452,226 @@ function bindEvents() {
   document.getElementById('friendly-profile-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const cur = structuredClone(state.bootstrap.profile || {});
-    cur.display_name = document.getElementById('myai-display-name')?.value || '';
     cur.avatar_emoji = document.getElementById('myai-avatar-emoji')?.value || '🦊';
-    cur.relationship_intentions = document.getElementById('myai-intentions')?.value || '';
     cur.age_eligibility_confirmed = Boolean(document.getElementById('myai-age-18')?.checked);
-
-    const splitCsv = (id) =>
-      (document.getElementById(id)?.value || '')
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-
-    cur.interests = splitCsv('myai-interests');
-    cur.hobbies = splitCsv('myai-hobbies');
-    cur.preferred_shared_activities = splitCsv('myai-activities');
-    cur.personal_values = splitCsv('myai-values');
-    cur.user_defined_boundaries = splitCsv('myai-boundaries');
-    cur.dealbreakers = splitCsv('myai-dealbreakers');
+    cur.source_provider = `${state.myAiProvider || 'other'}_profile_import`;
 
     cur.information_provenance = cur.information_provenance || {};
-    cur.sharing_permissions = cur.sharing_permissions || {
-      allow_matchmaking: true,
-      allow_agent_conversations: true,
-      allow_virtual_world: true,
-      fields: {},
+    cur.sharing_permissions = {
+      allow_matchmaking: cur.sharing_permissions?.allow_matchmaking ?? true,
+      allow_agent_conversations: cur.sharing_permissions?.allow_agent_conversations ?? true,
+      allow_virtual_world: cur.sharing_permissions?.allow_virtual_world ?? true,
+      fields: { ...(cur.sharing_permissions?.fields || {}) },
     };
 
-    for (const k of [
-      'display_name',
-      'relationship_intentions',
-      'interests',
-      'hobbies',
-      'preferred_shared_activities',
-      'personal_values',
-      'user_defined_boundaries',
-      'dealbreakers',
-    ]) {
-      const hasVal = Array.isArray(cur[k]) ? cur[k].length > 0 : Boolean(cur[k]);
-      cur.information_provenance[k] = hasVal ? 'approved' : 'unknown';
-      cur.sharing_permissions.fields[k] = hasVal;
+    let approvedTotal = 0;
+    const savedApprovedMap = {};
+
+    for (const field of PROFILE_REVIEW_FIELDS) {
+      const inputEl = document.querySelector(`[data-myai-input="${field.key}"]`);
+      const chkEl = document.querySelector(`[data-myai-approve="${field.key}"]`);
+      const rawVal = inputEl?.value || '';
+      if (field.type === 'list') {
+        cur[field.key] = rawVal
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+      } else {
+        cur[field.key] = rawVal.trim();
+      }
+      const hasVal = Array.isArray(cur[field.key]) ? cur[field.key].length > 0 : Boolean(cur[field.key]);
+      const isApproved = hasVal && Boolean(chkEl?.checked);
+      savedApprovedMap[field.key] = isApproved;
+      if (isApproved) {
+        cur.information_provenance[field.key] = 'approved';
+        cur.sharing_permissions.fields[field.key] = true;
+        approvedTotal += 1;
+      } else if (hasVal) {
+        cur.information_provenance[field.key] = 'explicit';
+        cur.sharing_permissions.fields[field.key] = false;
+      } else {
+        cur.information_provenance[field.key] = 'unknown';
+        cur.sharing_permissions.fields[field.key] = false;
+      }
     }
 
     try {
-      await apiPost('/api/profile/import', { profile: cur });
+      const res = await apiPost('/api/profile/import', { profile: cur });
+      state.myAiDraft = {
+        profile: res.profile,
+        warnings: res.warnings || [],
+        approvedFields: savedApprovedMap,
+        isFreshImport: false,
+      };
       await refreshBootstrap();
-      showToast('Approved profile saved! Ready to let your AI chat.');
+      showToast(
+        approvedTotal > 0
+          ? `Saved! ${approvedTotal} approved ${approvedTotal === 1 ? 'field is' : 'fields are'} now shared with Wingmate.`
+          : 'Saved privately. No fields are approved for sharing yet.'
+      );
     } catch (err) {
       showToast(err.message);
     }
   });
 
-  document.querySelectorAll('[data-myai-tab]').forEach((el) => {
-    el.addEventListener('click', () => {
-      state.myAiTab = el.dataset.myaiTab;
+  // Direct connection handlers
+  document.getElementById('btn-copy-setup-link')?.addEventListener('click', async () => {
+    const endpoint =
+      state.bootstrap.direct_connect_env?.mcp_endpoint || `${window.location.origin}/mcp`;
+    try {
+      await navigator.clipboard.writeText(endpoint);
+      showToast('Setup link copied! Paste it into your AI’s connector settings.');
+    } catch {
+      showToast(`Setup link: ${endpoint}`);
+    }
+  });
+
+  document.getElementById('btn-verify-connection')?.addEventListener('click', async (e) => {
+    const provider = e.currentTarget.dataset.verifyProvider || state.myAiProvider;
+    if (!provider) return;
+    state.myAiVerifyStatus[provider] = {
+      status: 'checking',
+      message: 'Checking sign-in and connection…',
+    };
+    render();
+    try {
+      const res = await apiPost('/api/ai/verify-connection', { provider });
+      if (res.connected && res.verified) {
+        state.myAiVerifyStatus[provider] = {
+          status: 'connected',
+          message: res.message || 'Connected and verified.',
+        };
+        await refreshBootstrap();
+        showToast(res.message || 'Connection verified!');
+      } else {
+        state.myAiVerifyStatus[provider] = {
+          status: res.reason || 'not_signed_in',
+          message: res.message || 'Connection not verified yet.',
+        };
+        await refreshBootstrap();
+        showToast(res.message || 'Connection not verified yet.');
+      }
+    } catch (err) {
+      state.myAiVerifyStatus[provider] = {
+        status: 'error',
+        message: err.message,
+      };
       render();
-    });
+      showToast(err.message);
+    }
   });
 
-  document.querySelectorAll('[data-mint-mcp]').forEach((el) => {
-    el.addEventListener('click', async () => {
-      const provider = el.dataset.mintMcp;
-      try {
-        const res = await apiPost('/api/mcp/token', {
-          provider,
-          client_name: `${provider.toUpperCase()} MCP Client`,
-        });
-        state.mcpFreshToken = res.session;
-        await refreshBootstrap();
-        showToast(`🔑 Minted real MCP token for ${provider.toUpperCase()}!`);
-      } catch (err) {
-        showToast(err.message);
-      }
-    });
+  document.getElementById('btn-open-advanced-local')?.addEventListener('click', () => {
+    state.myAiAdvancedOpen = true;
+    render();
+    document.getElementById('btn-toggle-advanced')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 
-  document.querySelectorAll('[data-revoke-mcp]').forEach((el) => {
-    el.addEventListener('click', async () => {
-      const prefix = el.dataset.revokeMcp;
-      try {
-        await apiPost('/api/mcp/revoke-token', { token_prefix: prefix });
-        if (state.mcpFreshToken?.token?.startsWith(prefix)) {
-          state.mcpFreshToken = null;
-        }
-        await refreshBootstrap();
-        showToast('MCP token revoked.');
-      } catch (err) {
-        showToast(err.message);
+  // Advanced section & token masking / revocation handlers
+  document.getElementById('btn-toggle-advanced')?.addEventListener('click', () => {
+    state.myAiAdvancedOpen = !state.myAiAdvancedOpen;
+    render();
+  });
+
+  document.getElementById('btn-copy-endpoint')?.addEventListener('click', async () => {
+    const endpoint =
+      state.bootstrap.direct_connect_env?.mcp_endpoint || `${window.location.origin}/mcp`;
+    try {
+      await navigator.clipboard.writeText(endpoint);
+      showToast('Endpoint URL copied.');
+    } catch {
+      showToast(endpoint);
+    }
+  });
+
+  document.getElementById('mcp-local-provider')?.addEventListener('change', (e) => {
+    state.mcpLocalProvider = e.target.value;
+  });
+
+  document.getElementById('btn-mint-local-token')?.addEventListener('click', async () => {
+    const provider =
+      document.getElementById('mcp-local-provider')?.value || state.mcpLocalProvider || 'claude';
+    state.mcpLocalProvider = provider;
+    try {
+      const res = await apiPost('/api/mcp/token', {
+        provider,
+        client_name: `${provider.toUpperCase()} Local MCP`,
+      });
+      state.mcpFreshToken = res.session;
+      state.mcpRevealFreshToken = false; // Always masked by default
+      await refreshBootstrap();
+      showToast('Local token generated (masked by default). Use Reveal or Copy when needed.');
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  document.getElementById('btn-toggle-fresh-token')?.addEventListener('click', () => {
+    state.mcpRevealFreshToken = !state.mcpRevealFreshToken;
+    render();
+  });
+
+  document.getElementById('btn-copy-fresh-token')?.addEventListener('click', async () => {
+    const tok = state.mcpFreshToken?.token;
+    if (!tok) return;
+    try {
+      await navigator.clipboard.writeText(tok);
+      showToast('Token copied to clipboard.');
+    } catch {
+      showToast('Click Reveal to select and copy the token.');
+    }
+  });
+
+  const handleRevokeClick = async (el) => {
+    const tokenId = el.dataset.revokeTokenId || '';
+    const prefix = el.dataset.revokeMcp || '';
+    try {
+      await apiPost('/api/mcp/revoke-token', tokenId ? { token_id: tokenId } : { token_prefix: prefix });
+      if (
+        state.mcpFreshToken &&
+        ((tokenId && state.mcpFreshToken.token_id === tokenId) ||
+          (prefix && state.mcpFreshToken.token?.startsWith(prefix)))
+      ) {
+        state.mcpFreshToken = null;
+        state.mcpRevealFreshToken = false;
       }
-    });
+      state.myAiVerifyStatus = {};
+      await refreshBootstrap();
+      showToast('Access revoked.');
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  document.querySelectorAll('[data-revoke-token-id], [data-revoke-mcp]').forEach((el) => {
+    el.addEventListener('click', () => handleRevokeClick(el));
   });
 
   document.getElementById('btn-copy-mcp-config')?.addEventListener('click', async () => {
-    const text = document.getElementById('mcp-client-config')?.textContent || '';
+    const stdioPath = state.bootstrap.mcp_stdio_path || 'C:/Users/USER/wingmate/mcp_stdio.py';
+    const tokenForCopy = state.mcpFreshToken?.token || 'YOUR_WINGMATE_TOKEN';
+    const realConfig = JSON.stringify(
+      {
+        mcpServers: {
+          wingmate: {
+            command: 'python',
+            args: [stdioPath],
+            env: {
+              WINGMATE_MCP_TOKEN: tokenForCopy,
+            },
+          },
+        },
+      },
+      null,
+      2
+    );
     try {
-      await navigator.clipboard.writeText(text);
-      showToast('📋 MCP client config copied! Paste into Claude Desktop / Cursor / Antigravity.');
+      await navigator.clipboard.writeText(realConfig);
+      showToast(
+        state.mcpFreshToken
+          ? 'Local stdio config copied (with your generated token).'
+          : 'Local stdio config copied. Generate a token first to fill in WINGMATE_MCP_TOKEN.'
+      );
     } catch {
       showToast('Select and copy the config block directly.');
     }
@@ -472,7 +710,7 @@ function bindEvents() {
   });
 
   document.getElementById('btn-run-mcp-probe')?.addEventListener('click', async () => {
-    await runMcpProbe('claude');
+    await runMcpProbe(state.mcpLocalProvider || 'claude');
   });
 
   // Discover handlers (Toggleable Sidebar + Swipe Deck + AI Chats + Hooman Chats + Matched)
@@ -948,23 +1186,117 @@ function bindEvents() {
   });
 
   // Connections & safety handlers
+  document.querySelectorAll('[data-jump-hooman-global]').forEach((el) => {
+    el.addEventListener('click', () => {
+      state.activeHoomanSessionId = el.dataset.jumpHoomanGlobal;
+      state.discoverTab = 'hooman_chats';
+      state.route = 'discover';
+      render();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  });
+
   document.querySelectorAll('[data-consent-choice]').forEach((el) => {
     el.addEventListener('click', async () => {
       const sid = state.bootstrap.world_session.session_id;
       const note = document.getElementById('contact-card-input')?.value || '';
+      const choice = el.dataset.consentChoice;
+      const wasUnlocked = Boolean(
+        state.bootstrap.world_session?.connection_consent?.messaging_unlocked
+      );
       try {
         const res = await apiPost('/api/world/consent', {
           session_id: sid,
-          choice: el.dataset.consentChoice,
+          choice,
           contact_note: note,
         });
         state.bootstrap.world_session = res.world_session;
-        await refreshBootstrap();
-        showToast('Consent decision saved.');
+        const nowUnlocked = Boolean(res.world_session?.connection_consent?.messaging_unlocked);
+        if (
+          nowUnlocked &&
+          !wasUnlocked &&
+          (choice === 'request_messaging' || choice === 'request_contact_exchange')
+        ) {
+          state.activeHoomanSessionId = sid;
+          state.discoverTab = 'hooman_chats';
+          state.route = 'discover';
+          await refreshBootstrap();
+          showToast('🎉 Both consented! Opening Discover → Hooman Chats!');
+        } else {
+          await refreshBootstrap();
+          showToast('Consent decision saved.');
+        }
       } catch (err) {
         showToast(err.message);
       }
     });
+  });
+
+  // Hooman Call & Shy AI Wingmate Pickup handlers
+  document.getElementById('btn-toggle-call-voice')?.addEventListener('click', () => {
+    state.callVoiceEnabled = !state.callVoiceEnabled;
+    if (!state.callVoiceEnabled && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    render();
+  });
+
+  document.querySelectorAll('[data-call-action]').forEach((el) => {
+    el.addEventListener('click', async () => {
+      const sid = el.dataset.sessionId || state.bootstrap?.world_session?.session_id;
+      const action = el.dataset.callAction;
+      if (!sid) return;
+      const payload = { session_id: sid, action };
+      if (el.dataset.actor) payload.actor_user_id = el.dataset.actor;
+      try {
+        if (action === 'ai_pickup') {
+          showToast('🤖 AI Wingmate picking up on speaker to break the ice...');
+        }
+        const res = await apiPost('/api/world/call', payload);
+        await refreshBootstrap(true);
+        const call = res.world_session?.extra_state?.hooman_call;
+        if (action === 'ai_pickup' && call?.transcript?.length) {
+          const latest = call.transcript[call.transcript.length - 1];
+          if (latest?.is_ai) speakAiLine(latest.text);
+        }
+        if (action === 'end' || action === 'cancel' || action === 'decline') {
+          if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+          showToast('Call ended.');
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+  });
+
+  const sendCallLine = async () => {
+    const btn = document.getElementById('btn-call-talk');
+    const input = document.getElementById('call-talk-input');
+    const sid = btn?.dataset.sessionId;
+    const text = input?.value || '';
+    if (!sid || !text.trim()) return;
+    try {
+      const res = await apiPost('/api/world/call', {
+        session_id: sid,
+        action: 'talk',
+        text,
+      });
+      if (input) input.value = '';
+      await refreshBootstrap(true);
+      const call = res.world_session?.extra_state?.hooman_call;
+      const latest = call?.transcript?.[call.transcript.length - 1];
+      if (latest?.is_ai) speakAiLine(latest.text);
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  document.getElementById('btn-call-talk')?.addEventListener('click', sendCallLine);
+  document.getElementById('call-talk-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      sendCallLine();
+    }
   });
 
   document.getElementById('btn-send-private-msg')?.addEventListener('click', async () => {
@@ -1241,6 +1573,30 @@ async function stepSingleAiTurn() {
   }
 }
 
+function speakAiLine(text) {
+  if (!state.callVoiceEnabled || !text || !('speechSynthesis' in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 1.02;
+    u.pitch = 1.05;
+    window.speechSynthesis.speak(u);
+  } catch {
+    // ignore speech errors on unsupported browsers
+  }
+}
+
+function resetMyAiLocalState() {
+  state.myAiStep = 'start';
+  state.myAiProvider = null;
+  state.myAiRawPaste = '';
+  state.myAiDraft = null;
+  state.myAiVerifyStatus = {};
+  state.mcpFreshToken = null;
+  state.mcpRevealFreshToken = false;
+  state.mcpLastResponse = '';
+}
+
 function getDefaultMcpArgs(toolName, boot) {
   const uid = boot?.active_user_id || 'user_a';
   const cand = boot?.candidates?.[0]?.user_id || (uid === 'user_a' ? 'user_b' : 'user_a');
@@ -1280,7 +1636,10 @@ async function runMcpProbe(provider) {
       client_name: `${provider.toUpperCase()} MCP Client`,
     });
     const token = minted.session?.token || getAuthToken();
-    if (minted.session) state.mcpFreshToken = minted.session;
+    if (minted.session) {
+      state.mcpFreshToken = minted.session;
+      state.mcpRevealFreshToken = false;
+    }
 
     const initRes = await apiMcp(
       'initialize',
