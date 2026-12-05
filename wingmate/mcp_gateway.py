@@ -124,21 +124,30 @@ class MCPGateway:
         self.orchestrator = orchestrator
         self.settings = settings
 
-    def handle_jsonrpc(self, payload: dict[str, Any], auth_token: str | None = None) -> dict[str, Any]:
+    def handle_jsonrpc(
+        self, payload: dict[str, Any], auth_token: str | None = None
+    ) -> dict[str, Any] | None:
         req_id = payload.get("id")
         method = payload.get("method", "")
         params = payload.get("params") or {}
 
+        # MCP JSON-RPC notifications (no id) require no JSON-RPC response body
+        if method.startswith("notifications/") and req_id is None:
+            return None
+
         try:
             if method == "initialize":
+                client_ver = str(params.get("protocolVersion") or "2024-11-05")
                 return self._ok(
                     req_id,
                     {
-                        "protocolVersion": "2024-11-05",
-                        "serverInfo": {"name": "wingmate-mcp", "version": "0.1.0"},
-                        "capabilities": {"tools": {}},
+                        "protocolVersion": client_ver,
+                        "serverInfo": {"name": "wingmate-mcp", "version": "0.2.0"},
+                        "capabilities": {"tools": {"listChanged": False}},
                     },
                 )
+            if method == "ping":
+                return self._ok(req_id, {})
             if method == "tools/list":
                 return self._ok(req_id, {"tools": MCP_TOOL_DEFINITIONS})
             if method == "tools/call":

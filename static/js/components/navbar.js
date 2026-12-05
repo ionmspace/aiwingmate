@@ -11,29 +11,43 @@ const NAV_ITEMS = [
 
 export function renderHeader(boot, currentRoute) {
   const activeId = boot.active_user_id;
+  const authUser = boot.auth_user;
   const geminiLive = boot.gemini_configured;
   const worldUnlocked = Boolean(boot.world_session);
+  const incomingInvite =
+    boot.world_session?.extra_state?.pending_invite?.invited_to === activeId;
+  const stats = boot.db_stats || { counts: {} };
 
   return `
     <div class="demo-ribbon">
       <div class="demo-ribbon-left">
         <span class="pill-badge ${geminiLive ? 'badge-live' : 'badge-simulated'}">
-          ${geminiLive ? '✨ Gemini API Configured' : '🧪 Simulated AI Fallback (Add GEMINI_API_KEY in .env)'}
+          ${geminiLive ? '✨ Gemini Live' : '🧪 Simulated Fallback'}
         </span>
-        <span>Demo Mode (Fictional Personas · Threshold: ${boot.adventure_threshold} activities)</span>
+        <span class="pill-badge badge-lavender" title="Persisted in SQLite database">
+          🗄️ SQLite (${stats.counts?.users ?? 0} users · ${stats.counts?.agent_conversations ?? 0} chats)
+        </span>
+        ${
+          authUser
+            ? `<span>Signed in: <strong>${escapeHtml(authUser.display_name)}</strong> (${escapeHtml(authUser.email)})</span>`
+            : ''
+        }
       </div>
       <div class="demo-ribbon-right">
-        <span>Viewing as:</span>
-        <div class="persona-switch" role="group" aria-label="Switch Demo User">
+        <span>Quick Switch:</span>
+        <div class="persona-switch" role="group" aria-label="Quick Demo Login Switch">
           <button class="persona-btn ${activeId === 'user_a' ? 'active' : ''}" data-switch-user="user_a">
-            🦊 Maya (User A)
+            🦊 Maya
           </button>
           <button class="persona-btn ${activeId === 'user_b' ? 'active' : ''}" data-switch-user="user_b">
-            🦦 Liam (User B)
+            🦦 Liam
           </button>
         </div>
         <button class="btn btn-sm btn-outline" id="btn-reset-demo" title="Reset demo conversation and world session">
           Reset Demo
+        </button>
+        <button class="btn btn-sm btn-danger" id="btn-logout">
+          Sign Out
         </button>
       </div>
     </div>
@@ -54,7 +68,7 @@ export function renderHeader(boot, currentRoute) {
                 data-nav="${escapeHtml(item.id)}"
                 aria-current="${isActive ? 'page' : 'false'}"
               >
-                ${escapeHtml(item.label)}${locked ? ' 🔒' : ''}
+                ${escapeHtml(item.label)}${locked ? ' 🔒' : item.id === 'world' && incomingInvite ? ' 💌' : ''}
               </button>
             `;
           }).join('')}

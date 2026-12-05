@@ -28,6 +28,8 @@ export function renderProfile(boot) {
   const prov = p.information_provenance || {};
   const fieldPerms = p.sharing_permissions?.fields || {};
   const perms = p.sharing_permissions || {};
+  const authUser = boot.auth_user;
+  const stats = boot.db_stats || { engine: 'SQLite', file: 'wingmate.db', counts: {} };
 
   return `
     <section style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:12px;margin-bottom:20px;">
@@ -40,6 +42,27 @@ export function renderProfile(boot) {
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button class="btn btn-sm btn-outline" id="btn-revoke-perms">🔒 Revoke All Sharing</button>
         <button class="btn btn-sm btn-danger" id="btn-delete-profile">🗑️ Delete My Data</button>
+      </div>
+    </section>
+
+    <section class="card card-lavender" style="margin-bottom:18px;padding:16px 20px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+        <div>
+          <strong>👤 Account &amp; Database Status</strong>
+          <div class="muted" style="font-size:0.86rem;margin-top:2px;">
+            ${
+              authUser
+                ? `Email: <strong>${escapeHtml(authUser.email)}</strong> · ID: <code>${escapeHtml(authUser.user_id)}</code> · Type: ${authUser.is_demo ? 'Demo Persona' : 'Registered Account'}`
+                : 'Not signed in'
+            }
+          </div>
+        </div>
+        <div class="tag-list" style="margin-top:0;">
+          <span class="pill-badge badge-live">🗄️ ${escapeHtml(stats.engine)} (${escapeHtml(stats.file)})</span>
+          <span class="pill-badge badge-sage">${stats.counts?.users ?? 0} Users</span>
+          <span class="pill-badge badge-peach">${stats.counts?.agent_conversations ?? 0} AI Chats</span>
+          <span class="pill-badge badge-coral">${stats.counts?.world_sessions ?? 0} Virtual Dates</span>
+        </div>
       </div>
     </section>
 

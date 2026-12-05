@@ -2,14 +2,22 @@
 
 export const state = {
   route: 'home',
+  authTab: 'login', // 'login' | 'register'
   myAiTab: 'mcp',
-  discoverTab: 'browse', // 'browse' (Tinder-style deck) | 'chats' (separate AI Chats section)
+  discoverTab: 'browse', // 'browse' | 'ai_chats' | 'hooman_chats' | 'matched'
+  discoverSidebarOpen: true,
+  matchedFilter: 'all', // 'all' | 'virtual_only' | 'contact_exchanged' | 'heart_to_heart' | 'messaging' | 'friends'
   bootstrap: null,
   localCoopDemo: true,
   busy: false,
-  swipedIds: [],         // Candidate IDs already swiped left/right in current deck session
-  activeConvId: null,    // Currently opened thread in Wingmate AI Chats
-  runningChats: {},      // candidateId -> { convId, turnsDone, totalTurns, speakingId }
+  swipedIds: [],
+  activeConvId: null,
+  activeHoomanSessionId: null,
+  mcpFreshToken: null,       // Shown once when user mints an MCP token in My AI
+  mcpSelectedTool: 'find_candidates',
+  mcpToolArgs: '{}',
+  mcpLastResponse: '',
+  runningChats: {}, // candidateId -> { convId, turnsDone, totalTurns, speakingId }
   matchmakingTurns: 6,
   matchmakingFocus: '',
   matchmakingNudge: '',

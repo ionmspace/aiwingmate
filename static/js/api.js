@@ -1,6 +1,29 @@
-/** API client for Wingmate backend */
+/** API client for Wingmate backend with Bearer session auth */
 
+let authToken = localStorage.getItem('wingmate_auth_token') || '';
 let activeUserId = localStorage.getItem('wingmate_active_user') || 'user_a';
+
+export function getAuthToken() {
+  return authToken;
+}
+
+export function setAuthSession(token, userId) {
+  authToken = token || '';
+  if (authToken) {
+    localStorage.setItem('wingmate_auth_token', authToken);
+  } else {
+    localStorage.removeItem('wingmate_auth_token');
+  }
+  if (userId) {
+    activeUserId = userId;
+    localStorage.setItem('wingmate_active_user', userId);
+  }
+}
+
+export function clearAuthSession() {
+  authToken = '';
+  localStorage.removeItem('wingmate_auth_token');
+}
 
 export function getActiveUserId() {
   return activeUserId;
@@ -11,9 +34,19 @@ export function setActiveUserId(userId) {
   localStorage.setItem('wingmate_active_user', userId);
 }
 
+function buildHeaders(extra = {}) {
+  const headers = { ...extra };
+  if (authToken) {
+    headers['Authorization'] = `Bearer ${authToken}`;
+  } else if (activeUserId) {
+    headers['X-Wingmate-User'] = activeUserId;
+  }
+  return headers;
+}
+
 export async function apiGet(path) {
   const res = await fetch(path, {
-    headers: { 'X-Wingmate-User': activeUserId },
+    headers: buildHeaders(),
   });
   const data = await res.json();
   if (!res.ok) {
@@ -25,10 +58,7 @@ export async function apiGet(path) {
 export async function apiPost(path, body = {}) {
   const res = await fetch(path, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Wingmate-User': activeUserId,
-    },
+    headers: buildHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(body),
   });
   const data = await res.json();

@@ -19,7 +19,9 @@ from wingmate.game_engine import (
 )
 from wingmate.gemini_orchestrator import GeminiOrchestrator
 from wingmate.mcp_gateway import MCP_TOOL_DEFINITIONS, MCPGateway
+from wingmate.mini_games import handle_game_invite, handle_minigame_action
 from wingmate.schemas import extract_approved_profile, validate_and_normalize_profile
+from wingmate.seed_data import LANTERN_QUAY_LOCATIONS
 
 
 def _make_settings(tmp_dir: str) -> Settings:
@@ -228,9 +230,23 @@ class WingmateTests(unittest.TestCase):
         self.assertTrue(unlocked["connection_consent"]["contact_exchange_unlocked"])
         self.assertEqual(unlocked["connection_consent"]["contact_cards"]["user_a"], "maya@example.com")
 
-    def _invoke_handler(self, handler_cls, method: str, path: str, body: dict | None = None) -> tuple[int, dict | str]:
+    def _invoke_handler(
+        self,
+        handler_cls,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict | str]:
         raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
-        req_lines = [f"{method} {path} HTTP/1.1", "Host: 127.0.0.1", f"Content-Length: {len(raw_body)}", ""]
+        req_lines = [
+            f"{method} {path} HTTP/1.1",
+            "Host: 127.0.0.1",
+            f"Content-Length: {len(raw_body)}",
+        ]
+        for k, v in (headers or {}).items():
+            req_lines.append(f"{k}: {v}")
+        req_lines.append("")
         raw_req = "\r\n".join(req_lines).encode("ascii") + b"\r\n" + raw_body
 
         class _FakeSocket:
@@ -268,6 +284,7 @@ class WingmateTests(unittest.TestCase):
             status, boot = self._invoke_handler(handler_cls, "GET", "/api/bootstrap")
             self.assertEqual(status, 200)
             self.assertEqual(len(boot["locations"]), 10)
+            self.assertIsInstance(boot["world_sessions"], list)
 
             status, html = self._invoke_handler(handler_cls, "GET", "/")
             self.assertEqual(status, 200)
@@ -281,6 +298,60 @@ class WingmateTests(unittest.TestCase):
             )
             self.assertEqual(status, 200)
             self.assertEqual(len(mcp_res["result"]["tools"]), 13)
+
+            # MCP notification returns 202 Accepted, ping returns 200 OK
+            status, _ = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/mcp",
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            )
+            self.assertEqual(status, 202)
+            status, ping_res = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/mcp",
+                {"jsonrpc": "2.0", "id": 99, "method": "ping"},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(ping_res["result"], {})
+
+            # Mint and revoke MCP token via REST
+            status, minted = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/api/mcp/token",
+                {"provider": "claude", "client_name": "Claude Desktop"},
+            )
+            self.assertEqual(status, 200)
+            tok = minted["session"]["token"]
+            status, cands_res = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/mcp",
+                {"jsonrpc": "2.0", "id": 100, "method": "tools/call", "params": {"name": "find_candidates", "arguments": {}}},
+                headers={"Authorization": f"Bearer {tok}"},
+            )
+            self.assertEqual(status, 200)
+            self.assertIn("candidates", cands_res["result"]["structuredContent"])
+
+            status, rev_res = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/api/mcp/revoke-token",
+                {"token_prefix": tok[:12]},
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(rev_res["revoked"])
+
+            status, denied_after = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/mcp",
+                {"jsonrpc": "2.0", "id": 101, "method": "tools/call", "params": {"name": "find_candidates", "arguments": {}}},
+                headers={"Authorization": f"Bearer {tok}"},
+            )
+            self.assertIn("error", denied_after)
 
             # Turn-by-turn AI-to-AI stepping + user nudge + synthesize finish
             status, step1 = self._invoke_handler(
@@ -329,6 +400,158 @@ class WingmateTests(unittest.TestCase):
             self.assertEqual(parsed_res["profile"]["display_name"], "Maya")
         finally:
             app.db.close()
+
+    def test_auth_register_login_logout_and_sqlite_persistence(self) -> None:
+        app = WingmateApp(self.settings)
+        handler_cls = make_handler(app)
+        try:
+            # Unauthenticated bootstrap
+            status, boot = self._invoke_handler(handler_cls, "GET", "/api/bootstrap")
+            self.assertEqual(status, 200)
+            self.assertFalse(boot["authenticated"])
+            self.assertGreaterEqual(boot["db_stats"]["counts"]["users"], 2)
+
+            # Register a brand-new user
+            status, reg = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/api/auth/register",
+                {
+                    "display_name": "Chloe",
+                    "email": "chloe@example.com",
+                    "password": "secretpassword",
+                    "age_confirmed": True,
+                    "avatar_emoji": "🦋",
+                },
+            )
+            self.assertEqual(status, 200)
+            token = reg["token"]
+            self.assertEqual(reg["user"]["email"], "chloe@example.com")
+
+            # Authenticated bootstrap with Bearer token
+            status, auth_boot = self._invoke_handler(
+                handler_cls,
+                "GET",
+                "/api/bootstrap",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(auth_boot["authenticated"])
+            self.assertEqual(auth_boot["auth_user"]["email"], "chloe@example.com")
+            self.assertEqual(auth_boot["profile"]["display_name"], "Chloe")
+
+            # Duplicate email rejected
+            status, dup = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/api/auth/register",
+                {
+                    "display_name": "Chloe 2",
+                    "email": "chloe@example.com",
+                    "password": "secretpassword",
+                    "age_confirmed": True,
+                },
+            )
+            self.assertEqual(status, 400)
+            self.assertIn("already exists", dup["error"])
+
+            # Wrong password rejected
+            status, bad = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/api/auth/login",
+                {"email": "chloe@example.com", "password": "wrongpassword"},
+            )
+            self.assertEqual(status, 403)
+
+            # Valid login succeeds & logout invalidates token
+            status, login_res = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/api/auth/login",
+                {"email": "chloe@example.com", "password": "secretpassword"},
+            )
+            self.assertEqual(status, 200)
+            login_token = login_res["token"]
+
+            status, out_res = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/api/auth/logout",
+                {},
+                headers={"Authorization": f"Bearer {login_token}"},
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(out_res["logged_out"])
+
+            status, me_after = self._invoke_handler(
+                handler_cls,
+                "GET",
+                "/api/auth/me",
+                headers={"Authorization": f"Bearer {login_token}"},
+            )
+            self.assertFalse(me_after["authenticated"])
+        finally:
+            app.db.close()
+
+        # Reopen SQLite DB from disk and confirm Chloe persists
+        reopened = WingmateDB(self.settings.db_path)
+        try:
+            authed = reopened.authenticate_user("chloe@example.com", "secretpassword")
+            self.assertEqual(authed["display_name"], "Chloe")
+        finally:
+            reopened.close()
+
+    def test_all_10_locations_game_invites_and_minigames(self) -> None:
+        self.assertEqual(len(LANTERN_QUAY_LOCATIONS), 10)
+        self.assertTrue(all(loc["playable"] for loc in LANTERN_QUAY_LOCATIONS))
+
+        a = self.db.get_profile("user_a")
+        b = self.db.get_profile("user_b")
+        assert a and b
+        conv = self.orch.run_agent_conversation(a, b)
+        intro = self.db.create_introduction(
+            conv_id="c_inv",
+            user_a_id="user_a",
+            user_b_id="user_b",
+            recommendation=conv["recommendation"],
+            mode=conv["mode"],
+        )
+        self.db.set_introduction_approval(intro["intro_id"], "user_a", "approved")
+        approved_intro = self.db.set_introduction_approval(intro["intro_id"], "user_b", "approved")
+        world = self.db.get_or_create_world_session(approved_intro)
+
+        # Person A invites Person B to Little Cafe
+        handle_game_invite(world, "user_a", "send", "cafe")
+        self.assertEqual(world["extra_state"]["pending_invite"]["location_id"], "cafe")
+        self.assertEqual(world["extra_state"]["pending_invite"]["invited_to"], "user_b")
+
+        # Person A cannot accept their own invite
+        with self.assertRaises(PermissionError):
+            handle_game_invite(world, "user_a", "accept")
+
+        # Person B accepts -> shared session enters Little Cafe
+        handle_game_invite(world, "user_b", "accept")
+        self.assertEqual(world["location"], "cafe")
+        self.assertIsNone(world["extra_state"]["pending_invite"])
+
+        # Asymmetric roles in Little Cafe: user_b (Balancer) cannot step_forward
+        with self.assertRaises(PermissionError):
+            handle_minigame_action(world, "user_b", "cafe", "step_forward", {})
+        handle_minigame_action(world, "user_a", "cafe", "step_forward", {})
+        handle_minigame_action(world, "user_b", "cafe", "tilt_left", {})
+
+        # Fluffy Meadows: gatekeeper vs shepherd
+        with self.assertRaises(PermissionError):
+            handle_minigame_action(world, "user_a", "meadows", "toggle_gate", {})
+        handle_minigame_action(world, "user_b", "meadows", "toggle_gate", {})
+        self.assertTrue(world["extra_state"]["mini_games"]["meadows"]["gate_open"])
+
+        # Serenity Springs logs completed activity once both float a lantern
+        before = len(world["completed_activities"])
+        handle_minigame_action(world, "user_a", "springs", "float_lantern", {"wish": "Peaceful Sunday hike"})
+        handle_minigame_action(world, "user_b", "springs", "float_lantern", {"wish": "Pour-over coffee by the lake"})
+        self.assertEqual(len(world["completed_activities"]), before + 1)
 
 
 if __name__ == "__main__":

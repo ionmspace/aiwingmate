@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import hmac
 import json
+import re
 import secrets
 import sqlite3
 import threading
@@ -12,8 +15,27 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .mini_games import (
+    CONSTELLATIONS,
+    COTTAGE_PUZZLES,
+    default_extra_state,
+    ensure_extra_state,
+)
 from .schemas import extract_approved_profile
 from .seed_data import CINEMA_ROUNDS, DEMO_USERS
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _hash_password(password: str, salt_hex: str | None = None) -> tuple[str, str]:
+    salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 120_000)
+    return salt.hex(), dk.hex()
+
+
+def _verify_password(password: str, salt_hex: str, expected_hash: str) -> bool:
+    _, actual_hash = _hash_password(password, salt_hex=salt_hex)
+    return hmac.compare_digest(actual_hash, expected_hash)
 
 
 def _now_iso() -> str:
@@ -96,6 +118,17 @@ class WingmateDB:
             cur.execute("PRAGMA journal_mode=WAL;")
             cur.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS users (
+                    user_id TEXT PRIMARY KEY,
+                    email TEXT UNIQUE NOT NULL,
+                    display_name TEXT NOT NULL,
+                    password_salt TEXT NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    age_confirmed INTEGER NOT NULL DEFAULT 1,
+                    is_demo INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS profiles (
                     user_id TEXT PRIMARY KEY,
                     profile_json TEXT NOT NULL,
@@ -145,6 +178,7 @@ class WingmateDB:
                     completed_activities_json TEXT NOT NULL,
                     heart_to_heart_json TEXT NOT NULL,
                     connection_consent_json TEXT NOT NULL,
+                    extra_state_json TEXT NOT NULL DEFAULT '{}',
                     status TEXT NOT NULL DEFAULT 'active',
                     updated_at TEXT NOT NULL
                 );
@@ -159,11 +193,49 @@ class WingmateDB:
                 );
                 """
             )
+            cols = {
+                r["name"]
+                for r in cur.execute("PRAGMA table_info(world_sessions)").fetchall()
+            }
+            if "extra_state_json" not in cols:
+                cur.execute(
+                    "ALTER TABLE world_sessions ADD COLUMN extra_state_json TEXT NOT NULL DEFAULT '{}'"
+                )
             self._conn.commit()
 
     def ensure_demo_seed(self) -> None:
+        demo_emails = {
+            "user_a": "maya@wingmate.demo",
+            "user_b": "liam@wingmate.demo",
+            "user_c": "noah@wingmate.demo",
+            "user_d": "sora@wingmate.demo",
+            "user_e": "kai@wingmate.demo",
+        }
         with self._lock:
             for user_id, profile in DEMO_USERS.items():
+                email = demo_emails.get(user_id, f"{user_id}@wingmate.demo")
+                urow = self._conn.execute(
+                    "SELECT user_id FROM users WHERE user_id = ?", (user_id,)
+                ).fetchone()
+                if not urow:
+                    salt_hex, hash_hex = _hash_password("wingmate123")
+                    self._conn.execute(
+                        """
+                        INSERT INTO users (
+                            user_id, email, display_name, password_salt, password_hash,
+                            age_confirmed, is_demo, created_at
+                        ) VALUES (?, ?, ?, ?, ?, 1, 1, ?)
+                        """,
+                        (
+                            user_id,
+                            email,
+                            profile.get("display_name", user_id),
+                            salt_hex,
+                            hash_hex,
+                            _now_iso(),
+                        ),
+                    )
+
                 row = self._conn.execute(
                     "SELECT user_id FROM profiles WHERE user_id = ?", (user_id,)
                 ).fetchone()
@@ -178,8 +250,164 @@ class WingmateDB:
             self._conn.commit()
 
     # ------------------------------------------------------------------
-    # Sessions & Auth
+    # Accounts, Sessions & Auth
     # ------------------------------------------------------------------
+    def register_user(
+        self,
+        *,
+        email: str,
+        password: str,
+        display_name: str,
+        age_confirmed: bool = True,
+        avatar_emoji: str = "🦋",
+    ) -> dict[str, Any]:
+        clean_email = str(email or "").strip().lower()
+        clean_name = str(display_name or "").strip()[:60]
+        if not EMAIL_RE.match(clean_email):
+            raise ValueError("Please enter a valid email address.")
+        if len(str(password or "")) < 6:
+            raise ValueError("Password must be at least 6 characters.")
+        if not clean_name:
+            raise ValueError("Display name or nickname is required.")
+        if not age_confirmed:
+            raise ValueError("You must confirm you are 18 or older.")
+
+        user_id = f"usr_{uuid.uuid4().hex[:10]}"
+        salt_hex, hash_hex = _hash_password(password)
+        created = _now_iso()
+
+        starter_profile = {
+            "user_id": user_id,
+            "display_name": clean_name,
+            "avatar_emoji": str(avatar_emoji or "🦋").strip()[:8] or "🦋",
+            "avatar_color": "#FF786B",
+            "age_eligibility_confirmed": True,
+            "relationship_intentions": "Looking to connect naturally through shared activities.",
+            "interests": [],
+            "hobbies": [],
+            "intellectual_interests": [],
+            "preferred_shared_activities": ["Bowling Together", "Cosy Cinema"],
+            "lifestyle_preferences": [],
+            "communication_preferences": [],
+            "personal_values": [],
+            "explicit_relationship_preferences": [],
+            "user_defined_boundaries": ["Keep contact details private until mutual trust builds"],
+            "dealbreakers": [],
+            "unknown_or_unconfirmed": ["In-person conversational chemistry"],
+            "information_provenance": {
+                "display_name": "approved",
+                "relationship_intentions": "approved",
+                "preferred_shared_activities": "approved",
+                "user_defined_boundaries": "approved",
+            },
+            "sharing_permissions": {
+                "allow_matchmaking": True,
+                "allow_agent_conversations": True,
+                "allow_virtual_world": True,
+                "fields": {
+                    "display_name": True,
+                    "relationship_intentions": True,
+                    "preferred_shared_activities": True,
+                    "user_defined_boundaries": True,
+                },
+            },
+            "source_provider": "wingmate_account",
+            "is_demo_persona": False,
+        }
+
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT user_id FROM users WHERE email = ?", (clean_email,)
+            ).fetchone()
+            if existing:
+                raise ValueError("An account with this email already exists. Please sign in.")
+            self._conn.execute(
+                """
+                INSERT INTO users (
+                    user_id, email, display_name, password_salt, password_hash,
+                    age_confirmed, is_demo, created_at
+                ) VALUES (?, ?, ?, ?, ?, 1, 0, ?)
+                """,
+                (user_id, clean_email, clean_name, salt_hex, hash_hex, created),
+            )
+            self._conn.execute(
+                """
+                INSERT INTO profiles (user_id, profile_json, revoked, updated_at)
+                VALUES (?, ?, 0, ?)
+                """,
+                (user_id, json.dumps(starter_profile), created),
+            )
+            self._conn.commit()
+
+        return {
+            "user_id": user_id,
+            "email": clean_email,
+            "display_name": clean_name,
+            "is_demo": False,
+            "created_at": created,
+        }
+
+    def authenticate_user(self, email: str, password: str) -> dict[str, Any]:
+        clean_email = str(email or "").strip().lower()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM users WHERE email = ?", (clean_email,)
+            ).fetchone()
+        if not row or not _verify_password(
+            str(password or ""), row["password_salt"], row["password_hash"]
+        ):
+            raise PermissionError("Invalid email or password.")
+        return {
+            "user_id": row["user_id"],
+            "email": row["email"],
+            "display_name": row["display_name"],
+            "is_demo": bool(row["is_demo"]),
+            "created_at": row["created_at"],
+        }
+
+    def get_user_by_id(self, user_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT user_id, email, display_name, is_demo, created_at FROM users WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "user_id": row["user_id"],
+            "email": row["email"],
+            "display_name": row["display_name"],
+            "is_demo": bool(row["is_demo"]),
+            "created_at": row["created_at"],
+        }
+
+    def delete_session(self, token: str) -> bool:
+        if not token:
+            return False
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+            self._conn.commit()
+        return cur.rowcount > 0
+
+    def get_db_stats(self) -> dict[str, Any]:
+        with self._lock:
+            tables = (
+                "users",
+                "profiles",
+                "sessions",
+                "agent_conversations",
+                "introductions",
+                "world_sessions",
+            )
+            counts = {
+                t: int(self._conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0])
+                for t in tables
+            }
+        return {
+            "engine": "SQLite (WAL)",
+            "file": self.db_path.name,
+            "counts": counts,
+        }
     def create_session(
         self, user_id: str, provider: str = "web_demo", client_name: str = "Wingmate Web"
     ) -> dict[str, Any]:
@@ -216,14 +444,37 @@ class WingmateDB:
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT provider, client_name, created_at
+                SELECT token, provider, client_name, created_at
                 FROM sessions
-                WHERE user_id = ? AND provider != 'web_demo'
+                WHERE user_id = ? AND provider NOT IN ('web_demo', 'web_auth')
                 ORDER BY created_at DESC
                 """,
                 (user_id,),
             ).fetchall()
-        return [dict(r) for r in rows]
+        return [
+            {
+                "provider": r["provider"],
+                "client_name": r["client_name"],
+                "created_at": r["created_at"],
+                "token_prefix": r["token"][:12],
+                "token_preview": f"{r['token'][:12]}...",
+            }
+            for r in rows
+        ]
+
+    def revoke_mcp_token_by_prefix(self, user_id: str, token_prefix: str) -> bool:
+        if not token_prefix:
+            return False
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                DELETE FROM sessions
+                WHERE user_id = ? AND provider NOT IN ('web_demo', 'web_auth') AND token LIKE ?
+                """,
+                (user_id, f"{token_prefix}%"),
+            )
+            self._conn.commit()
+        return cur.rowcount > 0
 
     # ------------------------------------------------------------------
     # Profiles & Permissions
@@ -283,6 +534,8 @@ class WingmateDB:
         with self._lock:
             self._conn.execute("DELETE FROM profiles WHERE user_id = ?", (user_id,))
             self._conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            if user_id not in DEMO_USERS:
+                self._conn.execute("DELETE FROM users WHERE user_id = ?", (user_id,))
             self._conn.execute(
                 "DELETE FROM agent_conversations WHERE user_a_id = ? OR user_b_id = ?",
                 (user_id, user_id),
@@ -574,14 +827,15 @@ class WingmateDB:
             cinema = _default_cinema_state()
             hth = _default_heart_to_heart()
             consent = _default_connection_consent()
+            extra = default_extra_state(user_a, user_b)
             now = _now_iso()
             self._conn.execute(
                 """
                 INSERT INTO world_sessions (
                     session_id, intro_id, user_a_id, user_b_id, location, current_game,
                     bowling_state_json, cinema_state_json, completed_activities_json,
-                    heart_to_heart_json, connection_consent_json, status, updated_at
-                ) VALUES (?, ?, ?, ?, 'quay', 'map', ?, ?, '[]', ?, ?, 'active', ?)
+                    heart_to_heart_json, connection_consent_json, extra_state_json, status, updated_at
+                ) VALUES (?, ?, ?, ?, 'quay', 'map', ?, ?, '[]', ?, ?, ?, 'active', ?)
                 """,
                 (
                     session_id,
@@ -592,6 +846,7 @@ class WingmateDB:
                     json.dumps(cinema),
                     json.dumps(hth),
                     json.dumps(consent),
+                    json.dumps(extra),
                     now,
                 ),
             )
@@ -621,8 +876,22 @@ class WingmateDB:
             ).fetchone()
         return self._row_to_world(row) if row else None
 
+    def list_world_sessions_for_user(self, user_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM world_sessions
+                WHERE (user_a_id = ? OR user_b_id = ?) AND status != 'blocked'
+                ORDER BY updated_at DESC LIMIT 30
+                """,
+                (user_id, user_id),
+            ).fetchall()
+        return [self._row_to_world(r) for r in rows]
+
     def _row_to_world(self, row: sqlite3.Row) -> dict[str, Any]:
-        return {
+        raw_extra = row["extra_state_json"] if "extra_state_json" in row.keys() else "{}"
+        parsed_extra = json.loads(raw_extra) if raw_extra else {}
+        session = {
             "session_id": row["session_id"],
             "intro_id": row["intro_id"],
             "user_a_id": row["user_a_id"],
@@ -634,11 +903,15 @@ class WingmateDB:
             "completed_activities": json.loads(row["completed_activities_json"]),
             "heart_to_heart": json.loads(row["heart_to_heart_json"]),
             "connection_consent": json.loads(row["connection_consent_json"]),
+            "extra_state": parsed_extra,
             "status": row["status"],
             "updated_at": row["updated_at"],
         }
+        ensure_extra_state(session)
+        return session
 
     def update_world_session(self, session: dict[str, Any]) -> dict[str, Any]:
+        ensure_extra_state(session)
         with self._lock:
             self._conn.execute(
                 """
@@ -650,6 +923,7 @@ class WingmateDB:
                     completed_activities_json = ?,
                     heart_to_heart_json = ?,
                     connection_consent_json = ?,
+                    extra_state_json = ?,
                     status = ?,
                     updated_at = ?
                 WHERE session_id = ?
@@ -662,6 +936,7 @@ class WingmateDB:
                     json.dumps(session["completed_activities"]),
                     json.dumps(session["heart_to_heart"]),
                     json.dumps(session["connection_consent"]),
+                    json.dumps(session["extra_state"]),
                     session["status"],
                     _now_iso(),
                     session["session_id"],
@@ -702,5 +977,26 @@ class WingmateDB:
             "completed": completed_count,
             "threshold": threshold,
             "heart_to_heart_unlocked": completed_count >= threshold,
+        }
+
+        # Attach current round clues for Stargazer Hill & Puzzle Cottage
+        extra = ensure_extra_state(view)
+        mg = extra["mini_games"]
+        sg = mg["stargazer"]
+        cur_const = CONSTELLATIONS[min(sg["round"], len(CONSTELLATIONS) - 1)]
+        sg["current_constellation"] = {
+            "name": cur_const["name"],
+            "options": cur_const["options"],
+            "steps_total": len(cur_const["sequence"]),
+            "clue_a": cur_const["clue_a"],
+            "clue_b": cur_const["clue_b"],
+        }
+        pz = mg["puzzle"]
+        cur_puz = COTTAGE_PUZZLES[min(pz["round"], len(COTTAGE_PUZZLES) - 1)]
+        pz["current_puzzle"] = {
+            "title": cur_puz["title"],
+            "options": cur_puz["options"],
+            "clue_a": cur_puz["clue_a"],
+            "clue_b": cur_puz["clue_b"],
         }
         return view

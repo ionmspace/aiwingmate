@@ -22,7 +22,8 @@ from wingmate.game_engine import (
     handle_heart_to_heart_action,
 )
 from wingmate.gemini_orchestrator import GeminiOrchestrator
-from wingmate.mcp_gateway import MCPGateway
+from wingmate.mcp_gateway import MCP_TOOL_DEFINITIONS, MCPGateway
+from wingmate.mini_games import handle_game_invite, handle_minigame_action
 from wingmate.schemas import extract_approved_profile, validate_and_normalize_profile
 from wingmate.seed_data import (
     ASSISTANT_PROVIDERS,
@@ -76,15 +77,25 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
             # Keep server output concise
             pass
 
-        def _send_json(self, status: int, payload: Any) -> None:
+        def _send_json(self, status: int, payload: Any, extra_headers: dict[str, str] | None = None) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            for k, v in (extra_headers or {}).items():
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
+
+        def do_OPTIONS(self) -> None:
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, Mcp-Session-Id, X-Wingmate-User")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         def _read_json_body(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0") or "0")
@@ -99,13 +110,22 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                 raise ValueError("Request body must be a JSON object.")
             return parsed
 
-        def _active_user_id(self) -> str:
+        def _bearer_token(self) -> str:
             auth = self.headers.get("Authorization", "")
             if auth.startswith("Bearer "):
-                token = auth[7:].strip()
-                sess = app.db.get_session_by_token(token)
-                if sess:
-                    return sess["user_id"]
+                return auth[7:].strip()
+            return ""
+
+        def _authenticated_session(self) -> dict[str, Any] | None:
+            token = self._bearer_token()
+            if not token:
+                return None
+            return app.db.get_session_by_token(token)
+
+        def _active_user_id(self) -> str:
+            sess = self._authenticated_session()
+            if sess:
+                return sess["user_id"]
             demo_user = self.headers.get("X-Wingmate-User", "").strip()
             if demo_user in ("user_a", "user_b"):
                 return demo_user
@@ -144,8 +164,23 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                 )
                 return
 
+            if path == "/api/auth/me":
+                sess = self._authenticated_session()
+                user = app.db.get_user_by_id(sess["user_id"]) if sess else None
+                self._send_json(
+                    200,
+                    {
+                        "authenticated": bool(user),
+                        "user": user,
+                        "db_stats": app.db.get_db_stats(),
+                    },
+                )
+                return
+
             if path == "/api/bootstrap":
+                sess = self._authenticated_session()
                 user_id = self._active_user_id()
+                auth_user = app.db.get_user_by_id(sess["user_id"]) if sess else None
                 profile = app.db.get_profile(user_id, include_revoked=True)
                 intros = app.db.list_introductions_for_user(user_id)
                 convs = app.db.list_conversations_for_user(user_id)
@@ -154,16 +189,24 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                 if conv and intro and intro["conv_id"] != conv["conv_id"]:
                     intro = None
                 world = app.db.get_active_world_for_user(user_id)
+                all_worlds = app.db.list_world_sessions_for_user(user_id)
                 threshold = app.settings.demo_adventure_threshold
                 world_view = (
                     app.db.redact_world_for_viewer(world, user_id, threshold)
                     if world
                     else None
                 )
+                world_views = [
+                    app.db.redact_world_for_viewer(w, user_id, threshold)
+                    for w in all_worlds
+                ]
                 candidates = app.db.list_candidates(user_id)
                 self._send_json(
                     200,
                     {
+                        "authenticated": bool(auth_user),
+                        "auth_user": auth_user,
+                        "db_stats": app.db.get_db_stats(),
                         "active_user_id": user_id,
                         "gemini_configured": app.settings.gemini_enabled,
                         "gemini_model": app.settings.gemini_model,
@@ -172,6 +215,8 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                         "max_agent_turns": app.settings.max_agent_turns,
                         "providers": ASSISTANT_PROVIDERS,
                         "connected_mcp_clients": app.db.get_connected_providers(user_id),
+                        "mcp_tools": MCP_TOOL_DEFINITIONS,
+                        "mcp_stdio_path": str((BASE_DIR / "mcp_stdio.py").resolve()).replace("\\", "/"),
                         "portable_prompt": PORTABLE_PROFILE_PROMPT,
                         "demo_profiles": DEMO_USERS,
                         "profile": profile,
@@ -184,6 +229,7 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                         "latest_conversation": conv,
                         "latest_introduction": intro,
                         "world_session": world_view,
+                        "world_sessions": world_views,
                         "locations": LANTERN_QUAY_LOCATIONS,
                         "cinema_movies": CINEMA_MOVIES,
                         "heart_to_heart_suggestions": HEART_TO_HEART_SUGGESTIONS,
@@ -215,12 +261,105 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                 auth = self.headers.get("Authorization", "")
                 token = auth[7:].strip() if auth.startswith("Bearer ") else None
                 resp = app.mcp.handle_jsonrpc(body, auth_token=token)
-                self._send_json(200, resp)
+                cors = {
+                    "Access-Control-Allow-Origin": "*",
+                    "Access-Control-Allow-Headers": "Content-Type, Authorization, Mcp-Session-Id",
+                }
+                if resp is None:
+                    self.send_response(202)
+                    for k, v in cors.items():
+                        self.send_header(k, v)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self._send_json(200, resp, extra_headers=cors)
                 return
 
             user_id = self._active_user_id()
 
             try:
+                if path == "/api/mcp/token":
+                    provider = str(body.get("provider", "claude")).strip().lower()
+                    if provider not in ("chatgpt", "gemini", "claude", "other"):
+                        provider = "other"
+                    client_name = str(body.get("client_name", f"{provider.title()} MCP Client")).strip()[:60]
+                    session = app.db.create_session(
+                        user_id=user_id,
+                        provider=provider,
+                        client_name=client_name or "External MCP Client",
+                    )
+                    self._send_json(
+                        200,
+                        {
+                            "session": session,
+                            "mcp_stdio_path": str((BASE_DIR / "mcp_stdio.py").resolve()).replace("\\", "/"),
+                        },
+                    )
+                    return
+
+                if path == "/api/mcp/revoke-token":
+                    prefix = str(body.get("token_prefix", "")).strip()
+                    revoked = app.db.revoke_mcp_token_by_prefix(user_id, prefix)
+                    self._send_json(200, {"revoked": revoked})
+                    return
+
+                if path == "/api/auth/register":
+                    user = app.db.register_user(
+                        email=str(body.get("email", "")),
+                        password=str(body.get("password", "")),
+                        display_name=str(body.get("display_name", "")),
+                        age_confirmed=bool(body.get("age_confirmed", False)),
+                        avatar_emoji=str(body.get("avatar_emoji", "🦋")),
+                    )
+                    session = app.db.create_session(
+                        user_id=user["user_id"],
+                        provider="web_auth",
+                        client_name="Wingmate Web",
+                    )
+                    self._send_json(
+                        200,
+                        {"token": session["token"], "user": user},
+                    )
+                    return
+
+                if path == "/api/auth/login":
+                    user = app.db.authenticate_user(
+                        email=str(body.get("email", "")),
+                        password=str(body.get("password", "")),
+                    )
+                    session = app.db.create_session(
+                        user_id=user["user_id"],
+                        provider="web_auth",
+                        client_name="Wingmate Web",
+                    )
+                    self._send_json(
+                        200,
+                        {"token": session["token"], "user": user},
+                    )
+                    return
+
+                if path == "/api/auth/demo-login":
+                    target_id = str(body.get("user_id", "user_a")).strip()
+                    user = app.db.get_user_by_id(target_id)
+                    if not user or not user.get("is_demo"):
+                        raise ValueError("Unknown demo account.")
+                    session = app.db.create_session(
+                        user_id=user["user_id"],
+                        provider="web_demo",
+                        client_name="Wingmate Demo Switcher",
+                    )
+                    self._send_json(
+                        200,
+                        {"token": session["token"], "user": user},
+                    )
+                    return
+
+                if path == "/api/auth/logout":
+                    token = self._bearer_token()
+                    app.db.delete_session(token)
+                    self._send_json(200, {"logged_out": True})
+                    return
+
                 if path == "/api/profile/parse":
                     raw_text = str(body.get("raw_text", ""))
                     age_confirmed = bool(body.get("age_eligibility_confirmed", True))
@@ -466,6 +605,52 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                     )
                     self._send_json(
                         200, {"introduction": updated, "world_session": world_view}
+                    )
+                    return
+
+                if path == "/api/world/invite":
+                    session_id = str(body.get("session_id", "")).strip()
+                    action = str(body.get("action", "")).strip()
+                    location_id = str(body.get("location_id", "")).strip()
+                    actor = str(body.get("actor_user_id", user_id)).strip() or user_id
+                    session = app.db.get_world_session(session_id)
+                    if not session or user_id not in (
+                        session["user_a_id"],
+                        session["user_b_id"],
+                    ):
+                        raise PermissionError("Virtual world session not accessible.")
+                    updated = handle_game_invite(session, actor, action, location_id)
+                    saved = app.db.update_world_session(updated)
+                    self._send_json(
+                        200,
+                        {
+                            "world_session": app.db.redact_world_for_viewer(
+                                saved, user_id, app.settings.demo_adventure_threshold
+                            )
+                        },
+                    )
+                    return
+
+                if path == "/api/world/minigame":
+                    session_id = str(body.get("session_id", "")).strip()
+                    game_id = str(body.get("game_id", "")).strip()
+                    action = str(body.get("action", "")).strip()
+                    actor = str(body.get("actor_user_id", user_id)).strip() or user_id
+                    session = app.db.get_world_session(session_id)
+                    if not session or user_id not in (
+                        session["user_a_id"],
+                        session["user_b_id"],
+                    ):
+                        raise PermissionError("Session not accessible.")
+                    updated = handle_minigame_action(session, actor, game_id, action, body)
+                    saved = app.db.update_world_session(updated)
+                    self._send_json(
+                        200,
+                        {
+                            "world_session": app.db.redact_world_for_viewer(
+                                saved, user_id, app.settings.demo_adventure_threshold
+                            )
+                        },
                     )
                     return
 

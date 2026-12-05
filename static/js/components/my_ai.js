@@ -44,15 +44,38 @@ export function renderMyAi(boot) {
 
     ${
       activeTab === 'mcp'
-        ? renderMcpTab(providers, connected)
+        ? renderMcpTab(boot, providers, connected)
         : renderPortableTab(boot, profile)
     }
   `;
 }
 
-function renderMcpTab(providers, connected) {
+function renderMcpTab(boot, providers, connected) {
+  const tools = boot.mcp_tools || [];
+  const selectedToolName = state.mcpSelectedTool || 'find_candidates';
+  const selectedTool = tools.find((t) => t.name === selectedToolName) || tools[0];
+  const tokenForConfig = state.mcpFreshToken?.token || 'YOUR_WINGMATE_MCP_TOKEN';
+  const stdioPath = boot.mcp_stdio_path || 'C:/Users/USER/wingmate/mcp_stdio.py';
+  const httpEndpoint = `${window.location.origin}/mcp`;
+
+  const clientConfigJson = JSON.stringify(
+    {
+      mcpServers: {
+        wingmate: {
+          command: 'python',
+          args: [stdioPath],
+          env: {
+            WINGMATE_MCP_TOKEN: tokenForConfig,
+          },
+        },
+      },
+    },
+    null,
+    2
+  );
+
   return `
-    <section class="grid-4" style="margin-bottom:24px;">
+    <section class="grid-4" style="margin-bottom:22px;">
       ${providers
         .map((p) => {
           const isRealConnected = connected.some((c) => c.provider === p.id);
@@ -62,18 +85,18 @@ function renderMcpTab(providers, connected) {
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
                   <span style="font-size:1.6rem;">${escapeHtml(p.icon)}</span>
                   <span class="pill-badge ${isRealConnected ? 'badge-live' : 'badge-simulated'}">
-                    ${isRealConnected ? 'MCP Connected' : escapeHtml(p.mode_a_label)}
+                    ${isRealConnected ? 'MCP Token Active' : escapeHtml(p.mode_a_label)}
                   </span>
                 </div>
                 <h3>${escapeHtml(p.name)}</h3>
-                <p class="muted" style="font-size:0.88rem;">${escapeHtml(p.capabilities)}</p>
-                <p style="font-size:0.82rem;margin-bottom:0;">
-                  <strong>Sharing:</strong> ${escapeHtml(p.sharing_scope)}
+                <p class="muted" style="font-size:0.86rem;">${escapeHtml(p.capabilities)}</p>
+                <p style="font-size:0.8rem;margin-bottom:0;">
+                  <strong>Scope:</strong> ${escapeHtml(p.sharing_scope)}
                 </p>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button class="btn btn-sm btn-primary" data-connect-mcp="${escapeHtml(p.id)}">
-                  ${isRealConnected ? 'Test MCP Session' : 'Connect via MCP'}
+                <button class="btn btn-sm btn-primary" data-mint-mcp="${escapeHtml(p.id)}">
+                  ${isRealConnected ? '🔑 New MCP Token' : '🔌 Connect via MCP'}
                 </button>
                 <button class="btn btn-sm btn-outline" data-myai-tab="portable">
                   Use Chat Reply →
@@ -85,17 +108,107 @@ function renderMcpTab(providers, connected) {
         .join('')}
     </section>
 
-    <section class="card card-lavender">
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
-        <div>
-          <h3>Layer 2: Live MCP Gateway Test (Real JSON-RPC 2.0)</h3>
-          <p class="muted" style="margin-bottom:0;font-size:0.88rem;">
-            Test Wingmate's real <code>POST /mcp</code> endpoint (<code>register_wingmate</code> → <code>tools/list</code> → <code>find_candidates</code>).
-          </p>
+    <section class="grid-2" style="margin-bottom:22px;">
+      <div class="card card-peach">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <h3>🔌 Connect an External AI Client</h3>
+          <span class="pill-badge badge-sage">Real MCP JSON-RPC 2.0</span>
         </div>
-        <button class="btn btn-sm btn-outline" id="btn-run-mcp-probe">Run Live MCP Handshake</button>
+        <p class="muted" style="font-size:0.88rem;">
+          Paste this into <strong>Claude Desktop</strong>, <strong>Cursor</strong>, or <strong>Antigravity</strong> MCP settings—or point any HTTP MCP client to <code>${escapeHtml(httpEndpoint)}</code>.
+        </p>
+
+        ${
+          state.mcpFreshToken
+            ? `<div style="background:#FFFFFF;border:1px solid var(--wm-sage);border-radius:12px;padding:10px 12px;margin-bottom:10px;font-size:0.84rem;">
+                 <strong>🔑 Newly minted token (${escapeHtml(state.mcpFreshToken.provider)}):</strong>
+                 <code style="word-break:break-all;">${escapeHtml(state.mcpFreshToken.token)}</code>
+               </div>`
+            : `<div style="margin-bottom:10px;">
+                 <button class="btn btn-sm btn-primary" data-mint-mcp="claude">
+                   🔑 Generate Personal MCP Token
+                 </button>
+               </div>`
+        }
+
+        <pre class="code-box" id="mcp-client-config">${escapeHtml(clientConfigJson)}</pre>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+          <button class="btn btn-sm btn-outline" id="btn-copy-mcp-config">📋 Copy MCP Config</button>
+          <button class="btn btn-sm btn-secondary" id="btn-run-mcp-probe">⚡ Run Full MCP Handshake</button>
+        </div>
+
+        ${
+          connected.length
+            ? `<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--wm-border);">
+                 <strong style="font-size:0.86rem;">Active MCP Tokens (${connected.length})</strong>
+                 <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
+                   ${connected
+                     .slice(0, 6)
+                     .map(
+                       (c) => `
+                         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;background:#FFFFFF;padding:8px 10px;border-radius:10px;border:1px solid var(--wm-border);font-size:0.82rem;">
+                           <span>
+                             <strong>${escapeHtml(c.client_name)}</strong>
+                             <code style="margin-left:6px;">${escapeHtml(c.token_preview || '')}</code>
+                           </span>
+                           <button class="btn btn-sm btn-danger" data-revoke-mcp="${escapeHtml(c.token_prefix || '')}">
+                             Revoke
+                           </button>
+                         </div>
+                       `
+                     )
+                     .join('')}
+                 </div>
+               </div>`
+            : ''
+        }
       </div>
-      <pre id="mcp-probe-output" class="code-box" style="margin-top:12px;display:none;"></pre>
+
+      <div class="card card-lavender">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <h3>🧪 Live MCP Tool Playground (${tools.length} Tools)</h3>
+          <span class="pill-badge badge-lavender">POST /mcp</span>
+        </div>
+        <p class="muted" style="font-size:0.88rem;">
+          Test any of Wingmate's 13 server-authorised MCP tools live using your current session token.
+        </p>
+
+        <div class="field-group" style="margin-bottom:10px;">
+          <label class="field-label" for="mcp-tool-select" style="font-size:0.85rem;">Select MCP Tool</label>
+          <select id="mcp-tool-select" class="select">
+            ${tools
+              .map(
+                (t) =>
+                  `<option value="${escapeHtml(t.name)}" ${t.name === selectedToolName ? 'selected' : ''}>${escapeHtml(
+                    t.name
+                  )}</option>`
+              )
+              .join('')}
+          </select>
+          ${
+            selectedTool
+              ? `<div class="muted" style="font-size:0.82rem;margin-top:4px;">${escapeHtml(selectedTool.description)}</div>`
+              : ''
+          }
+        </div>
+
+        <div class="field-group" style="margin-bottom:10px;">
+          <label class="field-label" for="mcp-tool-args" style="font-size:0.85rem;">Tool Arguments (JSON)</label>
+          <textarea
+            id="mcp-tool-args"
+            class="textarea"
+            style="min-height:90px;font-family:monospace;font-size:0.82rem;"
+          >${escapeHtml(state.mcpToolArgs || '{}')}</textarea>
+        </div>
+
+        <button class="btn btn-primary btn-sm" id="btn-call-mcp-tool">▶ Invoke MCP Tool (POST /mcp)</button>
+
+        <pre
+          id="mcp-probe-output"
+          class="code-box"
+          style="margin-top:12px;${state.mcpLastResponse ? '' : 'display:none;'}"
+        >${escapeHtml(state.mcpLastResponse || '')}</pre>
+      </div>
     </section>
   `;
 }
