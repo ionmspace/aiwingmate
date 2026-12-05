@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import io
 import json
 import tempfile
 import unittest
 from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlparse
 
 from server import WingmateApp, make_handler
 from wingmate.config import Settings
@@ -230,18 +233,18 @@ class WingmateTests(unittest.TestCase):
         self.assertTrue(unlocked["connection_consent"]["contact_exchange_unlocked"])
         self.assertEqual(unlocked["connection_consent"]["contact_cards"]["user_a"], "maya@example.com")
 
-    def _invoke_handler(
+    def _invoke_raw(
         self,
         handler_cls,
         method: str,
         path: str,
-        body: dict | None = None,
+        raw_body: bytes = b"",
         headers: dict[str, str] | None = None,
-    ) -> tuple[int, dict | str]:
-        raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
+    ) -> tuple[int, dict[str, str], dict | str]:
         req_lines = [
             f"{method} {path} HTTP/1.1",
-            "Host: 127.0.0.1",
+            "Host: wingmate.example.run.app",
+            "X-Forwarded-Proto: https",
             f"Content-Length: {len(raw_body)}",
         ]
         for k, v in (headers or {}).items():
@@ -267,11 +270,32 @@ class WingmateTests(unittest.TestCase):
         handler_cls(sock, ("127.0.0.1", 12345), None)
         raw_resp = sock._out.getvalue().decode("utf-8", errors="replace")
         head, _, resp_body = raw_resp.partition("\r\n\r\n")
-        status_code = int(head.splitlines()[0].split()[1])
+        head_lines = head.splitlines()
+        status_code = int(head_lines[0].split()[1])
+        resp_headers: dict[str, str] = {}
+        for line in head_lines[1:]:
+            if ":" in line:
+                hk, hv = line.split(":", 1)
+                resp_headers[hk.strip().lower()] = hv.strip()
         try:
-            return status_code, json.loads(resp_body)
+            return status_code, resp_headers, json.loads(resp_body)
         except json.JSONDecodeError:
-            return status_code, resp_body
+            return status_code, resp_headers, resp_body
+
+    def _invoke_handler(
+        self,
+        handler_cls,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict | str]:
+        raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
+        hdrs = dict(headers or {})
+        if body is not None and "Content-Type" not in hdrs:
+            hdrs["Content-Type"] = "application/json"
+        status, _, parsed = self._invoke_raw(handler_cls, method, path, raw_body, hdrs)
+        return status, parsed
 
     def test_http_handler_routes_and_static(self) -> None:
         app = WingmateApp(self.settings)
@@ -290,11 +314,34 @@ class WingmateTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertIn("Wingmate", html)
 
+            # Unauthenticated /mcp must return 401 + WWW-Authenticate for OAuth discovery
+            status, hdrs, _ = self._invoke_raw(
+                handler_cls,
+                "POST",
+                "/mcp",
+                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode("utf-8"),
+                {"Content-Type": "application/json"},
+            )
+            self.assertEqual(status, 401)
+            self.assertIn("resource_metadata=", hdrs.get("www-authenticate", ""))
+
+            # Mint and test authenticated MCP token via REST
+            status, minted = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/api/mcp/token",
+                {"provider": "claude", "client_name": "Claude Desktop"},
+            )
+            self.assertEqual(status, 200)
+            tok = minted["session"]["token"]
+            auth_h = {"Authorization": f"Bearer {tok}"}
+
             status, mcp_res = self._invoke_handler(
                 handler_cls,
                 "POST",
                 "/mcp",
                 {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                headers=auth_h,
             )
             self.assertEqual(status, 200)
             self.assertEqual(len(mcp_res["result"]["tools"]), 13)
@@ -305,6 +352,7 @@ class WingmateTests(unittest.TestCase):
                 "POST",
                 "/mcp",
                 {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                headers=auth_h,
             )
             self.assertEqual(status, 202)
             status, ping_res = self._invoke_handler(
@@ -312,25 +360,17 @@ class WingmateTests(unittest.TestCase):
                 "POST",
                 "/mcp",
                 {"jsonrpc": "2.0", "id": 99, "method": "ping"},
+                headers=auth_h,
             )
             self.assertEqual(status, 200)
             self.assertEqual(ping_res["result"], {})
 
-            # Mint and revoke MCP token via REST
-            status, minted = self._invoke_handler(
-                handler_cls,
-                "POST",
-                "/api/mcp/token",
-                {"provider": "claude", "client_name": "Claude Desktop"},
-            )
-            self.assertEqual(status, 200)
-            tok = minted["session"]["token"]
             status, cands_res = self._invoke_handler(
                 handler_cls,
                 "POST",
                 "/mcp",
                 {"jsonrpc": "2.0", "id": 100, "method": "tools/call", "params": {"name": "find_candidates", "arguments": {}}},
-                headers={"Authorization": f"Bearer {tok}"},
+                headers=auth_h,
             )
             self.assertEqual(status, 200)
             self.assertIn("candidates", cands_res["result"]["structuredContent"])
@@ -349,8 +389,9 @@ class WingmateTests(unittest.TestCase):
                 "POST",
                 "/mcp",
                 {"jsonrpc": "2.0", "id": 101, "method": "tools/call", "params": {"name": "find_candidates", "arguments": {}}},
-                headers={"Authorization": f"Bearer {tok}"},
+                headers=auth_h,
             )
+            self.assertEqual(status, 401)
             self.assertIn("error", denied_after)
 
             # Turn-by-turn AI-to-AI stepping + user nudge + synthesize finish
@@ -552,6 +593,117 @@ class WingmateTests(unittest.TestCase):
         handle_minigame_action(world, "user_a", "springs", "float_lantern", {"wish": "Peaceful Sunday hike"})
         handle_minigame_action(world, "user_b", "springs", "float_lantern", {"wish": "Pour-over coffee by the lake"})
         self.assertEqual(len(world["completed_activities"]), before + 1)
+
+    def test_chatgpt_oauth_2_1_pkce_dcr_flow(self) -> None:
+        app = WingmateApp(self.settings)
+        handler_cls = make_handler(app)
+        try:
+            # 1. Protected resource & authorization server metadata discovery
+            status, prm = self._invoke_handler(handler_cls, "GET", "/.well-known/oauth-protected-resource")
+            self.assertEqual(status, 200)
+            self.assertEqual(prm["resource"], "https://wingmate.example.run.app/mcp")
+            self.assertEqual(prm["authorization_servers"], ["https://wingmate.example.run.app"])
+
+            status, asm = self._invoke_handler(handler_cls, "GET", "/.well-known/oauth-authorization-server")
+            self.assertEqual(status, 200)
+            self.assertIn("S256", asm["code_challenge_methods_supported"])
+            self.assertTrue(asm["registration_endpoint"].endswith("/oauth/register"))
+
+            # 2. Dynamic Client Registration (RFC 7591) for ChatGPT redirect URI
+            redirect_uri = "https://chatgpt.com/connector_platform_oauth_redirect"
+            status, reg = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/oauth/register",
+                {"client_name": "ChatGPT", "redirect_uris": [redirect_uri]},
+            )
+            self.assertEqual(status, 201)
+            client_id = reg["client_id"]
+
+            # 3. Generate PKCE S256 verifier & challenge
+            verifier = "wingmate-pkce-verifier-0123456789abcdef-secure"
+            challenge = (
+                base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest())
+                .rstrip(b"=")
+                .decode("ascii")
+            )
+
+            # 4. GET /oauth/authorize renders branded consent screen
+            auth_qs = urlencode(
+                {
+                    "response_type": "code",
+                    "client_id": client_id,
+                    "redirect_uri": redirect_uri,
+                    "state": "xyz_state_123",
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                    "scope": "wingmate:mcp",
+                }
+            )
+            status, _, html_page = self._invoke_raw(handler_cls, "GET", f"/oauth/authorize?{auth_qs}")
+            self.assertEqual(status, 200)
+            self.assertIn("Connect ChatGPT to Wingmate", html_page)
+
+            # 5. POST /oauth/authorize with Maya's account redirects with code
+            form_body = urlencode(
+                {
+                    "client_id": client_id,
+                    "redirect_uri": redirect_uri,
+                    "state": "xyz_state_123",
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                    "scope": "wingmate:mcp",
+                    "decision": "approve",
+                    "email": "maya@wingmate.demo",
+                    "password": "wingmate123",
+                }
+            ).encode("utf-8")
+            status, resp_h, _ = self._invoke_raw(
+                handler_cls,
+                "POST",
+                "/oauth/authorize",
+                form_body,
+                {"Content-Type": "application/x-www-form-urlencoded"},
+            )
+            self.assertEqual(status, 302)
+            loc = urlparse(resp_h["location"])
+            q = parse_qs(loc.query)
+            self.assertEqual(q["state"][0], "xyz_state_123")
+            auth_code = q["code"][0]
+
+            # 6. Exchange code + PKCE verifier at /oauth/token -> access_token
+            tok_body = urlencode(
+                {
+                    "grant_type": "authorization_code",
+                    "code": auth_code,
+                    "client_id": client_id,
+                    "redirect_uri": redirect_uri,
+                    "code_verifier": verifier,
+                }
+            ).encode("utf-8")
+            status, _, tok_res = self._invoke_raw(
+                handler_cls,
+                "POST",
+                "/oauth/token",
+                tok_body,
+                {"Content-Type": "application/x-www-form-urlencoded"},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(tok_res["token_type"], "Bearer")
+            access_token = tok_res["access_token"]
+
+            # 7. Call protected POST /mcp with the OAuth Bearer token
+            status, mcp_cands = self._invoke_handler(
+                handler_cls,
+                "POST",
+                "/mcp",
+                {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "find_candidates", "arguments": {}}},
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            self.assertEqual(status, 200)
+            self.assertGreaterEqual(len(mcp_cands["result"]["structuredContent"]["candidates"]), 1)
+        finally:
+            app.db.close()
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
 import threading
 import time
 from collections import defaultdict, deque
@@ -11,7 +12,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from wingmate.config import BASE_DIR, Settings, load_settings
 from wingmate.db import WingmateDB
@@ -24,6 +25,17 @@ from wingmate.game_engine import (
 from wingmate.gemini_orchestrator import GeminiOrchestrator
 from wingmate.mcp_gateway import MCP_TOOL_DEFINITIONS, MCPGateway
 from wingmate.mini_games import handle_game_invite, handle_minigame_action
+from wingmate.oauth import (
+    DEFAULT_SCOPE,
+    build_auth_server_metadata,
+    build_protected_resource_metadata,
+    build_redirect_url,
+    infer_provider_name,
+    is_safe_redirect_uri,
+    render_oauth_consent_html,
+    resolve_client_and_redirect,
+    verify_pkce_s256,
+)
 from wingmate.schemas import extract_approved_profile, validate_and_normalize_profile
 from wingmate.seed_data import (
     ASSISTANT_PROVIDERS,
@@ -88,6 +100,74 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                 self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
+
+        def _send_html(self, status: int, markup: str) -> None:
+            body = markup.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_redirect(self, location: str) -> None:
+            self.send_response(302)
+            self.send_header("Location", location)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def _public_origin(self) -> str:
+            override = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
+            if override:
+                return override
+            proto = (
+                self.headers.get("X-Forwarded-Proto", "").split(",")[0].strip()
+                or "http"
+            )
+            host = (
+                self.headers.get("X-Forwarded-Host", "").split(",")[0].strip()
+                or self.headers.get("Host", "").strip()
+                or f"127.0.0.1:{app.settings.port}"
+            )
+            return f"{proto}://{host}"
+
+        def _read_raw_body(self) -> bytes:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length > 1_000_000:
+                raise ValueError("Payload too large.")
+            return self.rfile.read(length) if length > 0 else b""
+
+        def _read_form_or_json(self) -> dict[str, Any]:
+            raw = self._read_raw_body()
+            ctype = (self.headers.get("Content-Type", "") or "").lower()
+            if "application/x-www-form-urlencoded" in ctype:
+                parsed = parse_qs(raw.decode("utf-8", errors="ignore"), keep_blank_values=True)
+                return {k: (v[0] if v else "") for k, v in parsed.items()}
+            if not raw:
+                return {}
+            try:
+                parsed_json = json.loads(raw.decode("utf-8"))
+            except json.JSONDecodeError as exc:
+                raise ValueError("Invalid request body.") from exc
+            if not isinstance(parsed_json, dict):
+                raise ValueError("Request body must be a JSON object.")
+            return parsed_json
+
+        def _send_mcp_unauthorized(self) -> None:
+            origin = self._public_origin()
+            meta_url = f"{origin}/.well-known/oauth-protected-resource"
+            self._send_json(
+                401,
+                {
+                    "error": "unauthorized",
+                    "error_description": "Valid OAuth 2.1 Bearer token required for /mcp.",
+                },
+                extra_headers={
+                    "WWW-Authenticate": f'Bearer resource_metadata="{meta_url}", scope="{DEFAULT_SCOPE}"',
+                    "Access-Control-Allow-Origin": "*",
+                    "Access-Control-Allow-Headers": "Content-Type, Authorization, Mcp-Session-Id",
+                },
+            )
 
         def do_OPTIONS(self) -> None:
             self.send_response(204)
@@ -238,8 +318,86 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                 )
                 return
 
+            if path in (
+                "/.well-known/oauth-protected-resource",
+                "/.well-known/oauth-protected-resource/mcp",
+            ):
+                self._send_json(
+                    200,
+                    build_protected_resource_metadata(self._public_origin()),
+                    extra_headers={"Access-Control-Allow-Origin": "*"},
+                )
+                return
+
+            if path in (
+                "/.well-known/oauth-authorization-server",
+                "/.well-known/openid-configuration",
+            ):
+                self._send_json(
+                    200,
+                    build_auth_server_metadata(self._public_origin()),
+                    extra_headers={"Access-Control-Allow-Origin": "*"},
+                )
+                return
+
+            if path == "/oauth/authorize":
+                qs = parse_qs(parsed.query)
+                client_id = (qs.get("client_id") or [""])[0].strip()
+                redirect_uri = (qs.get("redirect_uri") or [""])[0].strip()
+                response_type = (qs.get("response_type") or ["code"])[0].strip()
+                state_param = (qs.get("state") or [""])[0]
+                code_challenge = (qs.get("code_challenge") or [""])[0].strip()
+                code_challenge_method = (qs.get("code_challenge_method") or ["S256"])[0].strip()
+                scope = (qs.get("scope") or [DEFAULT_SCOPE])[0].strip() or DEFAULT_SCOPE
+                resource = (qs.get("resource") or [f"{self._public_origin()}/mcp"])[0].strip()
+
+                if response_type != "code":
+                    self._send_json(400, {"error": "unsupported_response_type"})
+                    return
+                if not code_challenge or code_challenge_method != "S256":
+                    self._send_json(
+                        400,
+                        {"error": "invalid_request", "error_description": "PKCE S256 code_challenge is required."},
+                    )
+                    return
+                try:
+                    client = resolve_client_and_redirect(app.db, client_id, redirect_uri)
+                except ValueError as exc:
+                    self._send_json(400, {"error": "invalid_client", "error_description": str(exc)})
+                    return
+
+                self._send_html(
+                    200,
+                    render_oauth_consent_html(
+                        client_name=client.get("client_name", client_id),
+                        client_id=client_id,
+                        redirect_uri=redirect_uri,
+                        state=state_param,
+                        code_challenge=code_challenge,
+                        code_challenge_method=code_challenge_method,
+                        scope=scope,
+                        resource=resource,
+                    ),
+                )
+                return
+
+            if path == "/mcp":
+                sess = self._authenticated_session()
+                if not sess:
+                    self._send_mcp_unauthorized()
+                    return
+                self._send_json(
+                    200,
+                    {
+                        "name": "wingmate-mcp",
+                        "transport": "streamable-http",
+                        "authenticated_user_id": sess["user_id"],
+                    },
+                    extra_headers={"Access-Control-Allow-Origin": "*"},
+                )
+                return
+
             if path == "/api/mcp/tools":
-                from wingmate.mcp_gateway import MCP_TOOL_DEFINITIONS
                 self._send_json(200, {"tools": MCP_TOOL_DEFINITIONS})
                 return
 
@@ -251,6 +409,156 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
             parsed = urlparse(self.path)
             path = parsed.path
 
+            if path == "/oauth/register":
+                try:
+                    reg_body = self._read_json_body()
+                    client_name = str(reg_body.get("client_name", "Remote MCP Client")).strip() or "Remote MCP Client"
+                    raw_uris = reg_body.get("redirect_uris")
+                    if not isinstance(raw_uris, list) or not raw_uris:
+                        raise ValueError("redirect_uris must be a non-empty list.")
+                    clean_uris = [str(u).strip() for u in raw_uris if str(u).strip()]
+                    if not clean_uris or not all(is_safe_redirect_uri(u) for u in clean_uris):
+                        raise ValueError("All redirect_uris must be valid HTTPS or localhost URLs.")
+                    created = app.db.register_oauth_client(
+                        client_name=client_name, redirect_uris=clean_uris
+                    )
+                    self._send_json(
+                        201,
+                        created,
+                        extra_headers={"Access-Control-Allow-Origin": "*"},
+                    )
+                except ValueError as exc:
+                    self._send_json(
+                        400,
+                        {"error": "invalid_client_metadata", "error_description": str(exc)},
+                        extra_headers={"Access-Control-Allow-Origin": "*"},
+                    )
+                return
+
+            if path == "/oauth/authorize":
+                try:
+                    form = self._read_form_or_json()
+                    client_id = str(form.get("client_id", "")).strip()
+                    redirect_uri = str(form.get("redirect_uri", "")).strip()
+                    state_param = str(form.get("state", ""))
+                    code_challenge = str(form.get("code_challenge", "")).strip()
+                    code_challenge_method = str(form.get("code_challenge_method", "S256")).strip()
+                    scope = str(form.get("scope", DEFAULT_SCOPE)).strip() or DEFAULT_SCOPE
+                    resource = str(form.get("resource", f"{self._public_origin()}/mcp")).strip()
+                    decision = str(form.get("decision", "deny")).strip()
+
+                    client = resolve_client_and_redirect(app.db, client_id, redirect_uri)
+                except ValueError as exc:
+                    self._send_json(400, {"error": "invalid_request", "error_description": str(exc)})
+                    return
+
+                if decision == "deny":
+                    params = {"error": "access_denied"}
+                    if state_param:
+                        params["state"] = state_param
+                    self._send_redirect(build_redirect_url(redirect_uri, params))
+                    return
+
+                try:
+                    if decision == "demo_approve":
+                        demo_id = str(form.get("demo_user_id", "user_a")).strip()
+                        user = app.db.get_user_by_id(demo_id)
+                        if not user or not user.get("is_demo"):
+                            raise PermissionError("Invalid demo account.")
+                    else:
+                        user = app.db.authenticate_user(
+                            email=str(form.get("email", "")),
+                            password=str(form.get("password", "")),
+                        )
+                except PermissionError as exc:
+                    self._send_html(
+                        400,
+                        render_oauth_consent_html(
+                            client_name=client.get("client_name", client_id),
+                            client_id=client_id,
+                            redirect_uri=redirect_uri,
+                            state=state_param,
+                            code_challenge=code_challenge,
+                            code_challenge_method=code_challenge_method,
+                            scope=scope,
+                            resource=resource,
+                            error_message=str(exc),
+                        ),
+                    )
+                    return
+
+                code = app.db.create_oauth_code(
+                    client_id=client_id,
+                    user_id=user["user_id"],
+                    redirect_uri=redirect_uri,
+                    code_challenge=code_challenge,
+                    code_challenge_method=code_challenge_method,
+                    scope=scope,
+                    resource=resource,
+                )
+                params = {"code": code}
+                if state_param:
+                    params["state"] = state_param
+                self._send_redirect(build_redirect_url(redirect_uri, params))
+                return
+
+            if path == "/oauth/token":
+                cors = {"Access-Control-Allow-Origin": "*"}
+                try:
+                    form = self._read_form_or_json()
+                    grant_type = str(form.get("grant_type", "")).strip()
+                    if grant_type != "authorization_code":
+                        self._send_json(400, {"error": "unsupported_grant_type"}, extra_headers=cors)
+                        return
+                    code = str(form.get("code", "")).strip()
+                    redirect_uri = str(form.get("redirect_uri", "")).strip()
+                    client_id = str(form.get("client_id", "")).strip()
+                    code_verifier = str(form.get("code_verifier", "")).strip()
+
+                    record = app.db.consume_oauth_code(code)
+                    if not record:
+                        self._send_json(
+                            400,
+                            {"error": "invalid_grant", "error_description": "Code expired or invalid."},
+                            extra_headers=cors,
+                        )
+                        return
+                    if client_id and record["client_id"] != client_id:
+                        self._send_json(400, {"error": "invalid_grant", "error_description": "client_id mismatch."}, extra_headers=cors)
+                        return
+                    if redirect_uri and record["redirect_uri"] != redirect_uri:
+                        self._send_json(400, {"error": "invalid_grant", "error_description": "redirect_uri mismatch."}, extra_headers=cors)
+                        return
+                    if not verify_pkce_s256(code_verifier, record["code_challenge"]):
+                        self._send_json(
+                            400,
+                            {"error": "invalid_grant", "error_description": "PKCE code_verifier mismatch."},
+                            extra_headers=cors,
+                        )
+                        return
+
+                    client = app.db.get_oauth_client(record["client_id"])
+                    client_name = (client or {}).get("client_name") or record["client_id"]
+                    provider = infer_provider_name(client_name, record["redirect_uri"])
+                    sess = app.db.create_session(
+                        user_id=record["user_id"],
+                        provider=provider,
+                        client_name=f"{client_name} (OAuth)",
+                    )
+                    self._send_json(
+                        200,
+                        {
+                            "access_token": sess["token"],
+                            "token_type": "Bearer",
+                            "expires_in": 86400,
+                            "scope": record["scope"] or DEFAULT_SCOPE,
+                        },
+                        extra_headers=cors,
+                    )
+                except ValueError as exc:
+                    self._send_json(400, {"error": "invalid_request", "error_description": str(exc)}, extra_headers=cors)
+                return
+
             try:
                 body = self._read_json_body()
             except ValueError as exc:
@@ -258,8 +566,11 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/mcp":
-                auth = self.headers.get("Authorization", "")
-                token = auth[7:].strip() if auth.startswith("Bearer ") else None
+                sess = self._authenticated_session()
+                if not sess:
+                    self._send_mcp_unauthorized()
+                    return
+                token = sess["token"]
                 resp = app.mcp.handle_jsonrpc(body, auth_token=token)
                 cors = {
                     "Access-Control-Allow-Origin": "*",

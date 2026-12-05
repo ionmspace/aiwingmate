@@ -191,6 +191,25 @@ class WingmateDB:
                     reason TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS oauth_clients (
+                    client_id TEXT PRIMARY KEY,
+                    client_name TEXT NOT NULL,
+                    redirect_uris_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS oauth_codes (
+                    code TEXT PRIMARY KEY,
+                    client_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    redirect_uri TEXT NOT NULL,
+                    code_challenge TEXT NOT NULL,
+                    code_challenge_method TEXT NOT NULL,
+                    scope TEXT NOT NULL,
+                    resource TEXT NOT NULL,
+                    expires_at REAL NOT NULL
+                );
                 """
             )
             cols = {
@@ -475,6 +494,101 @@ class WingmateDB:
             )
             self._conn.commit()
         return cur.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # OAuth 2.1 Clients & Authorization Codes (for ChatGPT / Remote MCP)
+    # ------------------------------------------------------------------
+    def register_oauth_client(
+        self, *, client_name: str, redirect_uris: list[str]
+    ) -> dict[str, Any]:
+        client_id = f"wmc_{secrets.token_urlsafe(16)}"
+        created = _now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO oauth_clients (client_id, client_name, redirect_uris_json, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (client_id, client_name[:80], json.dumps(redirect_uris), created),
+            )
+            self._conn.commit()
+        return {
+            "client_id": client_id,
+            "client_name": client_name[:80],
+            "redirect_uris": redirect_uris,
+            "grant_types": ["authorization_code"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+            "created_at": created,
+        }
+
+    def get_oauth_client(self, client_id: str) -> dict[str, Any] | None:
+        if not client_id:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM oauth_clients WHERE client_id = ?", (client_id,)
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "client_id": row["client_id"],
+            "client_name": row["client_name"],
+            "redirect_uris": json.loads(row["redirect_uris_json"]),
+            "created_at": row["created_at"],
+        }
+
+    def create_oauth_code(
+        self,
+        *,
+        client_id: str,
+        user_id: str,
+        redirect_uri: str,
+        code_challenge: str,
+        code_challenge_method: str,
+        scope: str,
+        resource: str,
+        ttl_seconds: int = 300,
+    ) -> str:
+        code = f"wmauth_{secrets.token_urlsafe(24)}"
+        expires_at = time.time() + ttl_seconds
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO oauth_codes (
+                    code, client_id, user_id, redirect_uri, code_challenge,
+                    code_challenge_method, scope, resource, expires_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    code,
+                    client_id,
+                    user_id,
+                    redirect_uri,
+                    code_challenge,
+                    code_challenge_method,
+                    scope,
+                    resource,
+                    expires_at,
+                ),
+            )
+            self._conn.commit()
+        return code
+
+    def consume_oauth_code(self, code: str) -> dict[str, Any] | None:
+        if not code:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM oauth_codes WHERE code = ?", (code,)
+            ).fetchone()
+            self._conn.execute("DELETE FROM oauth_codes WHERE code = ?", (code,))
+            self._conn.commit()
+        if not row:
+            return None
+        if float(row["expires_at"]) < time.time():
+            return None
+        return dict(row)
 
     # ------------------------------------------------------------------
     # Profiles & Permissions

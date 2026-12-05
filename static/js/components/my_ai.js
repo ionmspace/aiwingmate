@@ -111,13 +111,20 @@ function renderMcpTab(boot, providers, connected) {
     <section class="grid-2" style="margin-bottom:22px;">
       <div class="card card-peach">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
-          <h3>🔌 Connect an External AI Client</h3>
-          <span class="pill-badge badge-sage">Real MCP JSON-RPC 2.0</span>
+          <h3>🔐 Remote OAuth 2.1 MCP (ChatGPT &amp; Claude Web)</h3>
+          <span class="pill-badge badge-live">OAuth 2.1 + PKCE + DCR</span>
         </div>
-        <p class="muted" style="font-size:0.88rem;">
-          Paste this into <strong>Claude Desktop</strong>, <strong>Cursor</strong>, or <strong>Antigravity</strong> MCP settings—or point any HTTP MCP client to <code>${escapeHtml(httpEndpoint)}</code>.
+        <p class="muted" style="font-size:0.86rem;">
+          <code>/mcp</code> is protected with OAuth 2.1 (<code>401 + WWW-Authenticate</code>). Once deployed to HTTPS (e.g. Cloud Run), add <code>https://your-service.run.app/mcp</code> in <strong>ChatGPT → Custom MCP → OAuth</strong> and sign in directly—never paste tokens into chat or URLs.
         </p>
+        <div style="background:#FFFFFF;border:1px solid var(--wm-border);border-radius:12px;padding:10px 12px;margin-bottom:12px;font-size:0.8rem;">
+          <div><strong>MCP Resource:</strong> <code>${escapeHtml(httpEndpoint)}</code></div>
+          <div><strong>Resource Metadata:</strong> <code>/.well-known/oauth-protected-resource</code></div>
+          <div><strong>Auth Server Metadata:</strong> <code>/.well-known/oauth-authorization-server</code></div>
+          <div><strong>Dynamic Client Reg:</strong> <code>POST /oauth/register</code></div>
+        </div>
 
+        <h4 style="margin-bottom:6px;">💻 Local Stdio MCP (Claude Desktop / Cursor / Antigravity)</h4>
         ${
           state.mcpFreshToken
             ? `<div style="background:#FFFFFF;border:1px solid var(--wm-sage);border-radius:12px;padding:10px 12px;margin-bottom:10px;font-size:0.84rem;">
@@ -126,15 +133,15 @@ function renderMcpTab(boot, providers, connected) {
                </div>`
             : `<div style="margin-bottom:10px;">
                  <button class="btn btn-sm btn-primary" data-mint-mcp="claude">
-                   🔑 Generate Personal MCP Token
+                   🔑 Generate Local Stdio MCP Token
                  </button>
                </div>`
         }
 
         <pre class="code-box" id="mcp-client-config">${escapeHtml(clientConfigJson)}</pre>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
-          <button class="btn btn-sm btn-outline" id="btn-copy-mcp-config">📋 Copy MCP Config</button>
-          <button class="btn btn-sm btn-secondary" id="btn-run-mcp-probe">⚡ Run Full MCP Handshake</button>
+          <button class="btn btn-sm btn-outline" id="btn-copy-mcp-config">📋 Copy Stdio Config</button>
+          <button class="btn btn-sm btn-secondary" id="btn-run-mcp-probe">⚡ Test OAuth Discovery + MCP</button>
         </div>
 
         ${

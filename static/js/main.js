@@ -662,6 +662,28 @@ function bindEvents() {
     });
   });
 
+  // Lantern Quay landmark marker click-to-pin (for touch & click)
+  document.querySelectorAll('[data-quay-marker]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const spot = btn.closest('.quay-spot');
+      if (!spot) return;
+      const wasOpen = spot.classList.contains('is-open');
+      document.querySelectorAll('.quay-spot.is-open').forEach((other) => {
+        other.classList.remove('is-open');
+      });
+      if (!wasOpen) spot.classList.add('is-open');
+    });
+  });
+
+  document.getElementById('quay-map-wrap')?.addEventListener('click', (e) => {
+    if (!e.target.closest('.quay-spot')) {
+      document.querySelectorAll('.quay-spot.is-open').forEach((spot) => {
+        spot.classList.remove('is-open');
+      });
+    }
+  });
+
   document.querySelectorAll('[data-invite-send]').forEach((el) => {
     el.addEventListener('click', async () => {
       const sid = state.bootstrap?.world_session?.session_id;
@@ -1244,21 +1266,30 @@ function getDefaultMcpArgs(toolName, boot) {
 
 async function runMcpProbe(provider) {
   try {
-    const initRes = await apiMcp('initialize', {
-      protocolVersion: '2024-11-05',
-      clientInfo: { name: 'Wingmate-Web-Probe', version: '0.2.0' },
+    const resourceMeta = await fetch('/.well-known/oauth-protected-resource').then((r) => r.json());
+    const authMeta = await fetch('/.well-known/oauth-authorization-server').then((r) => r.json());
+    const unauthCheck = await fetch('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'initialize' }),
     });
-    const reg = await apiMcp('tools/call', {
-      name: 'register_wingmate',
-      arguments: {
-        user_id: state.bootstrap.active_user_id,
-        provider,
-        client_name: `${provider.toUpperCase()} MCP Client`,
+    const wwwAuth = unauthCheck.headers.get('WWW-Authenticate');
+
+    const minted = await apiPost('/api/mcp/token', {
+      provider,
+      client_name: `${provider.toUpperCase()} MCP Client`,
+    });
+    const token = minted.session?.token || getAuthToken();
+    if (minted.session) state.mcpFreshToken = minted.session;
+
+    const initRes = await apiMcp(
+      'initialize',
+      {
+        protocolVersion: '2024-11-05',
+        clientInfo: { name: 'Wingmate-Web-Probe', version: '0.2.0' },
       },
-    });
-    const session = reg.result?.structuredContent?.session;
-    const token = session?.token;
-    if (session) state.mcpFreshToken = session;
+      token
+    );
     const tools = await apiMcp('tools/list', {}, token);
     const cands = await apiMcp(
       'tools/call',
@@ -1267,16 +1298,19 @@ async function runMcpProbe(provider) {
     );
     state.mcpLastResponse = JSON.stringify(
       {
-        step1_initialize: initRes.result,
-        step2_register_wingmate: reg.result?.structuredContent,
-        step3_tools_count: tools.result?.tools?.length,
-        step4_find_candidates: cands.result?.structuredContent,
+        step1_unauth_mcp_status: unauthCheck.status,
+        step1_www_authenticate: wwwAuth,
+        step2_oauth_protected_resource: resourceMeta,
+        step3_oauth_authorization_server: authMeta,
+        step4_mcp_initialize: initRes.result,
+        step5_tools_count: tools.result?.tools?.length,
+        step6_find_candidates_count: cands.result?.structuredContent?.candidates?.length,
       },
       null,
       2
     );
     await refreshBootstrap();
-    showToast(`✅ Full MCP handshake succeeded for ${provider.toUpperCase()}!`);
+    showToast('✅ OAuth 2.1 discovery & protected MCP handshake succeeded!');
   } catch (err) {
     showToast(`MCP probe failed: ${err.message}`);
   }
@@ -1292,6 +1326,7 @@ async function init() {
       if (Object.keys(state.runningChats).length > 0) return;
       if (state.route === 'discover' && state.discoverTab === 'browse') return;
       if (state.bootstrap?.world_session?.bowling_state?.phase === 'rolling') return;
+      if (state.route === 'world' && document.querySelector('.quay-spot:hover, .quay-spot.is-open')) return;
       refreshBootstrap(true);
     }
   }, 4000);
