@@ -40,17 +40,6 @@ Run the tests:
 python -m unittest discover -s tests -v
 ```
 
-## Deploy to Cloud Run
-
-In Cloud Shell, select the intended Google Cloud project and open the repo folder. The included **Dockerfile** is enough for a source deploy; no custom `cloudbuild.yaml` is required.
-
-```bash
-gcloud run deploy aiwingmate --source . --region asia-southeast1
-```
-
-In Cloud Run, map the Gemini secret from **Secret Manager** to the `GEMINI_API_KEY` environment variable. Give the runtime service account access to that secret only. Don't pass the key as plain text in the deploy command. After deployment, check `/api/health` for startup and configuration, then run one fictional match to confirm Gemini actually responded.
-
-Cloud Run’s local SQLite data is **not durable** and can differ across instances. Don’t use this demo to store real dating profiles or contact details.
 
 ## Why cooperative play?
 
