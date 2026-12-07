@@ -1,174 +1,146 @@
-import { escapeHtml, state } from '../state.js';
+import { aiProviderLabel, escapeHtml, state } from '../state.js';
+import { renderQuayArtwork } from './home.js';
+import { WINGMATE_WORDMARK } from './brand.js';
 
 const AVATAR_OPTIONS = ['🦊', '🦦', '🦋', '🐼', '🐨', '🐰', '🦉', '🐬'];
 
+const SOCIAL_MESSAGES = {
+  cancelled: 'Sign-in was cancelled. Choose a sign-in method to try again.',
+  failed: 'We couldn’t verify that sign-in. Please try again.',
+  'link-needed': 'An account with that email already exists. Sign in the original way, then link this provider in Profile.',
+};
+
 export function renderAuthScreen(boot) {
-  const tab = state.authTab === 'register' ? 'register' : 'login';
-  const stats = boot.db_stats || { engine: 'SQLite', file: 'wingmate.db', counts: {} };
+  const signIn = window.location.pathname === '/sign-in';
+  return signIn ? renderSignIn(boot) : renderWelcome(boot);
+}
 
+function masthead(signIn) {
   return `
-    <div class="demo-ribbon">
-      <div class="demo-ribbon-left">
-        <span class="pill-badge ${boot.gemini_configured ? 'badge-live' : 'badge-simulated'}">
-          ${boot.gemini_configured ? '✨ Gemini API Ready' : '🧪 Simulated AI Fallback'}
-        </span>
-        <span class="pill-badge badge-lavender">
-          🗄️ ${escapeHtml(stats.engine)} · ${stats.counts?.users ?? 0} accounts saved
-        </span>
+    <header class="quay-masthead">
+      <a href="/" class="quay-wordmark" aria-label="Wingmate home">${WINGMATE_WORDMARK}</a>
+      <div class="quay-masthead-right">
+        <span>18+</span>
+        <a class="quay-account-link" href="${signIn ? '/' : '/sign-in'}">${signIn ? 'Back to demo' : 'Sign in'}</a>
       </div>
-      <div class="demo-ribbon-right">
-        <span>Adults 18+ · Privacy-First AI Matchmaking</span>
-      </div>
-    </div>
+    </header>`;
+}
 
-    <main class="main-container" style="display:grid;place-items:center;padding-top:36px;">
-      <section class="grid-2" style="width:100%;max-width:960px;align-items:stretch;">
-        <div class="card card-peach" style="display:flex;flex-direction:column;justify-content:space-between;gap:20px;">
-          <div>
-            <div class="hero-eyebrow">
-              <span>🏮 Wingmate</span>
-              <span>·</span>
-              <span>Let your AI break the ice.</span>
+function renderWelcome(boot) {
+  return `
+    <main class="quay-welcome">
+      ${masthead(false)}
+      <section class="quay-split">
+        <div class="quay-welcome-copy">
+          <h1>Meet over <br />something <span>fun.</span></h1>
+          <p>Let your AI suggest a first move, then meet for a game at Lantern Quay. You both decide where it goes from there.</p>
+          <div class="quay-demo">
+            <h2>Try the demo</h2>
+            <p>Pick a fictional profile to explore both sides of an introduction.</p>
+            <div class="quay-actions">
+              <button type="button" class="btn btn-primary" data-demo-login="user_a">Play as Maya</button>
+              <button type="button" class="btn btn-outline" data-demo-login="user_b">Play as Liam</button>
             </div>
-            <h1 style="font-size:2rem;margin-bottom:12px;">
-              My AI talks to your AI before I talk to you.
-            </h1>
-            <p class="muted">
-              Create your own real account backed by Wingmate's SQLite database—or hop in with a 1-click demo persona to test the full AI-to-AI matchmaking, Lantern Quay, and Heart-to-Heart journey.
-            </p>
-          </div>
-
-          <div style="background:#FFFFFF;border:1px solid var(--wm-border);border-radius:16px;padding:16px;">
-            <strong style="display:block;margin-bottom:8px;">⚡ Quick Demo Login (for Hackathon Judging)</strong>
-            <p class="muted" style="font-size:0.84rem;margin-bottom:12px;">
-              Pre-seeded adult demo accounts (<code>maya@wingmate.demo</code> / <code>liam@wingmate.demo</code>, password <code>wingmate123</code>):
-            </p>
-            <div style="display:flex;gap:10px;flex-wrap:wrap;">
-              <button type="button" class="btn btn-sm btn-secondary" data-demo-login="user_a">
-                🦊 Sign in as Maya (Demo A)
-              </button>
-              <button type="button" class="btn btn-sm btn-sage" data-demo-login="user_b">
-                🦦 Sign in as Liam (Demo B)
-              </button>
-            </div>
+            <p class="quay-provider">${boot.ai_configured ? `AI provider · ${aiProviderLabel(boot.ai_provider)}` : 'AI mode · Simulated fallback'}</p>
           </div>
         </div>
+        ${renderQuayArtwork()}
+      </section>
+    </main>`;
+}
 
-        <div class="card">
-          <div class="tab-bar" role="tablist" aria-label="Account Authentication" style="margin-bottom:18px;">
-            <button
-              type="button"
-              role="tab"
-              aria-selected="${tab === 'login' ? 'true' : 'false'}"
-              class="tab-btn ${tab === 'login' ? 'active' : ''}"
-              data-auth-tab="login"
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected="${tab === 'register' ? 'true' : 'false'}"
-              class="tab-btn ${tab === 'register' ? 'active' : ''}"
-              data-auth-tab="register"
-            >
-              Create Account
-            </button>
-          </div>
-
-          ${
-            tab === 'login'
-              ? `
-                <form id="auth-login-form">
-                  <div class="field-group">
-                    <label class="field-label" for="login-email">Email</label>
-                    <input
-                      id="login-email"
-                      class="input"
-                      type="email"
-                      placeholder="you@example.com or maya@wingmate.demo"
-                      required
-                    />
-                  </div>
-                  <div class="field-group">
-                    <label class="field-label" for="login-password">Password</label>
-                    <input
-                      id="login-password"
-                      class="input"
-                      type="password"
-                      placeholder="Enter your password"
-                      required
-                    />
-                  </div>
-                  <button type="submit" class="btn btn-primary" style="width:100%;">
-                    Sign In to Wingmate
-                  </button>
-                </form>
-              `
-              : `
-                <form id="auth-register-form">
-                  <div class="field-group">
-                    <label class="field-label" for="reg-name">Your Name or Nickname</label>
-                    <input
-                      id="reg-name"
-                      class="input"
-                      type="text"
-                      placeholder="e.g. Chloe"
-                      required
-                    />
-                  </div>
-                  <div class="field-group">
-                    <label class="field-label" for="reg-email">Email</label>
-                    <input
-                      id="reg-email"
-                      class="input"
-                      type="email"
-                      placeholder="you@example.com"
-                      required
-                    />
-                  </div>
-                  <div class="field-group">
-                    <label class="field-label" for="reg-password">Password (6+ characters)</label>
-                    <input
-                      id="reg-password"
-                      class="input"
-                      type="password"
-                      minlength="6"
-                      placeholder="Create a password"
-                      required
-                    />
-                  </div>
-                  <div class="field-group">
-                    <label class="field-label">Pick Your Avatar</label>
-                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                      ${AVATAR_OPTIONS.map(
-                        (em, idx) => `
-                          <button
-                            type="button"
-                            class="btn btn-sm ${idx === 2 ? 'btn-primary' : 'btn-outline'}"
-                            data-reg-avatar="${escapeHtml(em)}"
-                          >
-                            ${escapeHtml(em)}
-                          </button>
-                        `
-                      ).join('')}
-                    </div>
-                    <input type="hidden" id="reg-avatar-input" value="🦋" />
-                  </div>
-                  <label style="display:flex;align-items:center;gap:8px;font-weight:700;margin-bottom:14px;font-size:0.9rem;">
-                    <input type="checkbox" id="reg-age-18" required />
-                    I confirm I am 18 years or older
-                  </label>
-                  <button type="submit" class="btn btn-primary" style="width:100%;">
-                    Create Account &amp; Enter Wingmate
-                  </button>
-                </form>
-              `
-          }
-
-          <div id="auth-error-box" style="margin-top:12px;"></div>
+function renderSignIn(boot) {
+  const registering = state.authTab === 'register';
+  const social = boot.social_login || {};
+  const providers = social.providers || [];
+  const pending = providers.find(({ id }) => id === social.pending);
+  const message = SOCIAL_MESSAGES[new URLSearchParams(window.location.search).get('social')] || '';
+  return `
+    <main class="quay-welcome signin-page">
+      ${masthead(true)}
+      <section class="signin-layout">
+        <figure class="signin-art">
+          <img src="/images/lantern-quay.jpg" width="1024" height="1536" alt="" />
+          <figcaption>Lantern Quay</figcaption>
+        </figure>
+        <div class="signin-card">
+          <h1>${pending ? 'Finish setting up' : registering ? 'Join Wingmate' : 'Sign in to Wingmate'}</h1>
+          ${message ? `<p class="signin-notice" role="status">${escapeHtml(message)}</p>` : ''}
+          ${pending ? `
+            <p class="signin-subtitle">One last step after signing in with ${escapeHtml(pending.label)}. Choose the name people will see in Wingmate.</p>
+            <form id="auth-social-form">
+              <div class="field-group">
+                <label class="field-label" for="social-name">Name or nickname</label>
+                <input class="input" id="social-name" maxlength="60" autocomplete="nickname" required />
+              </div>
+              <label class="signin-age"><input type="checkbox" id="social-age" required /> I am 18 or older</label>
+              <button class="btn btn-primary signin-submit" type="submit">Create my account</button>
+            </form>
+          ` : `
+            ${providers.length ? `
+              <div class="signin-providers">
+                ${providers.map(({ id, label }) => `
+                  <a class="btn btn-outline" href="/api/auth/social/${escapeHtml(id)}/start"
+                     ${id === 'chatgpt' ? 'data-oai-siwc-button' : ''}>Continue with ${escapeHtml(label)}</a>
+                `).join('')}
+              </div>
+              <div class="signin-divider"><span>or use email</span></div>
+            ` : ''}
+            <div class="signin-tabs" role="group" aria-label="Email account">
+              <button type="button" class="tab-btn ${registering ? '' : 'active'}"
+                      aria-pressed="${!registering}" data-auth-tab="login">Sign in</button>
+              <button type="button" class="tab-btn ${registering ? 'active' : ''}"
+                      aria-pressed="${registering}" data-auth-tab="register">Create account</button>
+            </div>
+            ${registering ? renderRegisterForm() : renderLoginForm()}
+          `}
+          <div id="auth-error-box" role="status"></div>
         </div>
       </section>
-    </main>
-  `;
+    </main>`;
+}
+
+function renderLoginForm() {
+  return `
+    <form id="auth-login-form">
+      <div class="field-group">
+        <label class="field-label" for="login-email">Email</label>
+        <input id="login-email" class="input" type="email" autocomplete="email" required />
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="login-password">Password</label>
+        <input id="login-password" class="input" type="password" autocomplete="current-password" required />
+      </div>
+      <button type="submit" class="btn btn-primary signin-submit">Sign in</button>
+    </form>`;
+}
+
+function renderRegisterForm() {
+  return `
+    <form id="auth-register-form">
+      <div class="field-group">
+        <label class="field-label" for="reg-name">Name or nickname</label>
+        <input id="reg-name" class="input" type="text" maxlength="60" autocomplete="nickname" required />
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="reg-email">Email</label>
+        <input id="reg-email" class="input" type="email" autocomplete="email" required />
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="reg-password">Password (6+ characters)</label>
+        <input id="reg-password" class="input" type="password" minlength="6" autocomplete="new-password" required />
+      </div>
+      <div class="field-group">
+        <span class="field-label">Avatar</span>
+        <div class="signin-avatars" role="group" aria-label="Choose your avatar">
+          ${AVATAR_OPTIONS.map((emoji, index) => `
+            <button type="button" class="btn btn-sm ${index === 2 ? 'btn-primary' : 'btn-outline'}"
+                    aria-pressed="${index === 2}" data-reg-avatar="${escapeHtml(emoji)}">${escapeHtml(emoji)}</button>`
+          ).join('')}
+        </div>
+        <input type="hidden" id="reg-avatar-input" value="🦋" />
+      </div>
+      <label class="signin-age"><input type="checkbox" id="reg-age-18" required /> I am 18 or older</label>
+      <button type="submit" class="btn btn-primary signin-submit">Create my account</button>
+    </form>`;
 }

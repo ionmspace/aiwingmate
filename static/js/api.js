@@ -1,5 +1,7 @@
 /** API client for Wingmate backend with Bearer session auth */
 
+const returnedFromProvider = ['connected', 'linked'].includes(new URLSearchParams(location.search).get('social'));
+if (returnedFromProvider) localStorage.removeItem('wingmate_auth_token');
 let authToken = localStorage.getItem('wingmate_auth_token') || '';
 let activeUserId = localStorage.getItem('wingmate_active_user') || 'user_a';
 

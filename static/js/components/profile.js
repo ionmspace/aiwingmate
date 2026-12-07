@@ -30,6 +30,8 @@ export function renderProfile(boot) {
   const perms = p.sharing_permissions || {};
   const authUser = boot.auth_user;
   const stats = boot.db_stats || { engine: 'SQLite', file: 'wingmate.db', counts: {} };
+  const signIns = boot.social_login?.providers || [];
+  const linked = boot.social_login?.linked || [];
 
   return `
     <section style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:12px;margin-bottom:20px;">
@@ -74,6 +76,18 @@ export function renderProfile(boot) {
            </div>`
         : ''
     }
+
+    ${authUser && !authUser.is_demo && signIns.length ? `
+      <section class="card signin-links">
+        <h2>Sign-in methods</h2>
+        <p class="muted">Link an account with the same email to use it the next time you sign in.</p>
+        <div class="signin-providers">
+          ${signIns.map(({ id, label }) => linked.includes(id)
+            ? `<span class="pill-badge badge-sage">${escapeHtml(label)} linked</span>`
+            : `<button class="btn btn-outline" type="button" data-link-signin="${escapeHtml(id)}">Link ${escapeHtml(label)}</button>`
+          ).join('')}
+        </div>
+      </section>` : ''}
 
     <form id="profile-editor-form" class="card">
       <div class="grid-2">

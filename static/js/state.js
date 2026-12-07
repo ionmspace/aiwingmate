@@ -2,6 +2,7 @@
 
 export const state = {
   route: 'home',
+  quayView: 'walk',
   authTab: 'login', // 'login' | 'register'
   myAiStep: 'start', // 'start' | 'choose_ai' | 'choose_path' | 'import' | 'connect'
   myAiProvider: null, // 'chatgpt' | 'claude' | 'gemini' | 'other'
@@ -12,7 +13,6 @@ export const state = {
   mcpRevealFreshToken: false,
   mcpLocalProvider: 'claude',
   discoverTab: 'browse', // 'browse' | 'ai_chats' | 'hooman_chats' | 'matched'
-  discoverSidebarOpen: true,
   matchedFilter: 'all', // 'all' | 'virtual_only' | 'contact_exchanged' | 'heart_to_heart' | 'messaging' | 'friends'
   bootstrap: null,
   localCoopDemo: true,
@@ -35,6 +35,9 @@ export const state = {
 export function showToast(message) {
   const root = document.getElementById('toast-root');
   if (!root) return;
+  if (document.querySelector('.social-page') && root.childElementCount >= 2) {
+    while (root.childElementCount >= 2) root.firstElementChild.remove();
+  }
   const el = document.createElement('div');
   el.className = 'toast';
   el.textContent = message;
@@ -51,6 +54,10 @@ export function escapeHtml(str) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+export function aiProviderLabel(provider) {
+  return { openai: 'OpenAI', gemini: 'Gemini' }[provider] || '';
 }
 
 export function getPartnerUserId(boot) {

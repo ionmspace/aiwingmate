@@ -1,4 +1,4 @@
-import { escapeHtml, getPartnerUserId, getUserLabel } from '../state.js';
+import { aiProviderLabel, escapeHtml, getPartnerUserId, getUserLabel } from '../state.js';
 
 export function renderCinema(boot, session) {
   const c = session.cinema_state;
@@ -104,8 +104,8 @@ function renderCinemaReveal(boot, session, c, movies) {
     <div class="card card-lavender" style="margin-bottom:16px;">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
         <strong>💬 Conversation Prompt</strong>
-        <span class="pill-badge ${c.prompt_source === 'gemini' ? 'badge-live' : 'badge-simulated'}">
-          ${c.prompt_source === 'gemini' ? 'Gemini Prompt' : 'Simulated Fallback'}
+        <span class="pill-badge ${aiProviderLabel(c.prompt_source) ? 'badge-live' : 'badge-simulated'}">
+          ${aiProviderLabel(c.prompt_source) ? `${aiProviderLabel(c.prompt_source)} Prompt` : 'Simulated Fallback'}
         </span>
       </div>
       <p style="margin-bottom:0;font-size:1rem;">${escapeHtml(c.discussion_prompt)}</p>

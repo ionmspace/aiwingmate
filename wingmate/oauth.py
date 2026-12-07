@@ -115,6 +115,7 @@ def render_oauth_consent_html(
     scope: str,
     resource: str,
     error_message: str = "",
+    signed_in_name: str = "",
 ) -> str:
     """Render a warm, branded Wingmate OAuth 2.1 sign-in & consent page."""
     esc = html.escape
@@ -133,6 +134,15 @@ def render_oauth_consent_html(
             ("resource", resource),
         )
     )
+
+    web_approval = f"""
+    <form method="POST" action="/oauth/authorize">
+      {hidden_fields}
+      <input type="hidden" name="decision" value="approve_signed_in" />
+      <button type="submit" class="btn btn-primary">Authorize as {esc(signed_in_name)}</button>
+    </form>
+    <hr class="divider" />
+    """ if signed_in_name else ""
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -187,6 +197,7 @@ def render_oauth_consent_html(
       <li>You can verify or revoke this connection anytime in My AI</li>
     </ul>
     {err_html}
+    {web_approval}
     <form method="POST" action="/oauth/authorize">
       {hidden_fields}
       <input type="hidden" name="decision" value="approve" />

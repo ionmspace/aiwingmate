@@ -1,4 +1,4 @@
-import { escapeHtml, getFirstName, getUserLabel, state } from '../state.js';
+import { aiProviderLabel, escapeHtml, getFirstName, getUserLabel, state } from '../state.js';
 
 const FOCUS_PRESETS = [
   'Shared curiosity & hobbies',
@@ -8,12 +8,19 @@ const FOCUS_PRESETS = [
 ];
 
 const MATCHED_FILTERS = [
-  { id: 'all', label: 'All Matched' },
-  { id: 'virtual_only', label: '🏮 Virtual Dates Only' },
-  { id: 'contact_exchanged', label: '🤝 Profile / Contact Exchanged' },
-  { id: 'heart_to_heart', label: '💫 Heart-to-Heart Shared' },
-  { id: 'messaging', label: '💬 Hooman Chat Unlocked' },
-  { id: 'friends', label: '🌿 Friends / Ended' },
+  { id: 'all', label: 'All matches' },
+  { id: 'virtual_only', label: 'Lantern Quay' },
+  { id: 'contact_exchanged', label: 'Shared contacts' },
+  { id: 'heart_to_heart', label: 'Heart-to-Heart' },
+  { id: 'messaging', label: 'Open chats' },
+  { id: 'friends', label: 'Friends or ended' },
+];
+
+const DISCOVER_TABS = [
+  { id: 'browse', title: 'Profiles', summary: 'Choose someone you’d like your Wingmate to introduce you to.' },
+  { id: 'ai_chats', title: 'AI icebreakers', summary: 'Read the conversation and decide whether you’d like to meet.' },
+  { id: 'hooman_chats', title: 'Hooman Chats', summary: 'Message or call after you both choose to open the chat.' },
+  { id: 'matched', title: 'Matches', summary: 'Revisit people you’ve met and the time you’ve shared at Lantern Quay.' },
 ];
 
 export function renderDiscover(boot) {
@@ -22,260 +29,99 @@ export function renderDiscover(boot) {
   const convs = boot.conversations || [];
   const intros = boot.introductions || [];
   const worldSessions = boot.world_sessions || (boot.world_session ? [boot.world_session] : []);
-
-  const runningCount = Object.keys(state.runningChats).length;
-  const aiChatCount = new Set([
-    ...convs.map((c) => c.conv_id),
-    ...Object.keys(state.runningChats),
-  ]).size;
-  const remainingBrowse = candidates.filter(
-    (c) => !state.swipedIds.includes(c.user_id) && !state.runningChats[c.user_id]
-  ).length;
-  const hoomanSessions = worldSessions.filter((w) => w.status === 'active');
-  const matchedCount = worldSessions.length;
-
-  const validTabs = ['browse', 'ai_chats', 'hooman_chats', 'matched'];
-  const activeTab = validTabs.includes(state.discoverTab) ? state.discoverTab : 'browse';
-
-  const sidebarItems = [
-    { id: 'browse', icon: '🔥', label: 'Browse Profiles', count: remainingBrowse },
-    {
-      id: 'ai_chats',
-      icon: '🤖',
-      label: 'AI Wingmate Chats',
-      count: runningCount ? `${aiChatCount} · ⏳` : aiChatCount,
-    },
-    { id: 'hooman_chats', icon: '💬', label: 'Hooman Chats', count: hoomanSessions.length },
-    { id: 'matched', icon: '🤝', label: 'Matched', count: matchedCount },
-  ];
-
-  const sectionMeta = {
-    browse: {
-      title: 'Browse Profiles',
-      sub: 'Swipe left to pass or swipe right to send your Wingmate AI to break the ice.',
-    },
-    ai_chats: {
-      title: 'AI Wingmate Chats',
-      sub: 'Watch your Wingmate AI chat behind the scenes and review explainable introductions.',
-    },
-    hooman_chats: {
-      title: 'Hooman Chats',
-      sub: 'Direct human-to-human conversations with your matches—zero AI impersonation.',
-    },
-    matched: {
-      title: 'Matched & Virtual Dates',
-      sub: 'Filter everyone you’ve matched with by virtual dates, contact exchanges, and more.',
-    },
-  }[activeTab];
+  const activeSessions = worldSessions.filter((world) => world.status === 'active');
+  const active = DISCOVER_TABS.find(({ id }) => id === state.discoverTab) || DISCOVER_TABS[0];
 
   return `
-    <div class="discover-layout ${state.discoverSidebarOpen ? '' : 'sidebar-collapsed'}">
-      ${
-        state.discoverSidebarOpen
-          ? `
-            <aside class="discover-sidebar" aria-label="Discover Menu">
-              <div class="discover-sidebar-head">
-                <strong style="font-family:var(--font-heading);">Discover Menu</strong>
-                <button
-                  type="button"
-                  class="btn btn-sm btn-outline"
-                  id="btn-toggle-discover-sidebar"
-                  aria-label="Hide sidebar menu"
-                >
-                  ✕
-                </button>
-              </div>
-              <nav class="sidebar-nav-list" role="tablist" aria-orientation="vertical">
-                ${sidebarItems
-                  .map(
-                    (item) => `
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected="${activeTab === item.id ? 'true' : 'false'}"
-                        class="sidebar-nav-item ${activeTab === item.id ? 'active' : ''}"
-                        data-discover-tab="${escapeHtml(item.id)}"
-                      >
-                        <span>${item.icon} ${escapeHtml(item.label)}</span>
-                        <span class="sidebar-count">${escapeHtml(String(item.count))}</span>
-                      </button>
-                    `
-                  )
-                  .join('')}
-              </nav>
-            </aside>
-          `
-          : ''
-      }
-
-      <div class="discover-main">
-        <div class="discover-main-head">
-          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
-            ${
-              !state.discoverSidebarOpen
-                ? `<button
-                     type="button"
-                     class="sidebar-toggle-btn"
-                     id="btn-toggle-discover-sidebar"
-                     aria-label="Open sidebar menu"
-                   >
-                     ☰ Menu
-                   </button>`
-                : ''
-            }
-            <div>
-              <h1 style="margin-bottom:2px;">${escapeHtml(sectionMeta.title)}</h1>
-              <p class="muted" style="margin-bottom:0;">${escapeHtml(sectionMeta.sub)}</p>
-            </div>
-          </div>
-        </div>
-
-        ${
-          activeTab === 'browse'
-            ? renderSwipeDeck(boot, activeId, candidates, convs)
-            : activeTab === 'ai_chats'
-            ? renderAiChatsSection(boot, activeId, candidates, convs, intros)
-            : activeTab === 'hooman_chats'
-            ? renderHoomanChatsSection(boot, activeId, candidates, hoomanSessions)
-            : renderMatchedSection(boot, activeId, candidates, worldSessions)
-        }
+    <section class="social-page discover-page" data-viewer="${escapeHtml(activeId)}" aria-labelledby="discover-title">
+      <header class="social-heading">
+        <h1 id="discover-title">Discover</h1>
+        <p>${active.summary}</p>
+      </header>
+      <nav class="discover-tabs" aria-label="Discover sections">
+        ${DISCOVER_TABS.map(({ id, title }) => `
+          <button type="button" class="discover-tab ${active.id === id ? 'active' : ''}" data-discover-tab="${id}"
+                  ${active.id === id ? 'aria-current="page"' : ''}>${title}</button>
+        `).join('')}
+      </nav>
+      <div class="discover-content">
+        ${active.id === 'browse'
+          ? renderSwipeDeck(boot, activeId, candidates, convs)
+          : active.id === 'ai_chats'
+          ? renderAiChatsSection(boot, activeId, candidates, convs, intros)
+          : active.id === 'hooman_chats'
+          ? renderHoomanChatsSection(boot, activeId, candidates, activeSessions)
+          : renderMatchedSection(boot, activeId, candidates, worldSessions)}
       </div>
-    </div>
+    </section>
   `;
 }
 
 function renderSwipeDeck(boot, activeId, candidates, convs) {
-  const chattedIds = new Set(
-    convs.map((c) => (c.user_a_id === activeId ? c.user_b_id : c.user_a_id))
-  );
   const remaining = candidates.filter(
-    (c) => !state.swipedIds.includes(c.user_id) && !state.runningChats[c.user_id]
+    (candidate) => !state.swipedIds.includes(candidate.user_id) && !state.runningChats[candidate.user_id]
   );
   const current = remaining[0];
-  const nextUp = remaining[1];
-  const runningEntries = Object.entries(state.runningChats);
+  const running = Object.entries(state.runningChats);
+  const inProgress = running.length ? `
+    <div class="social-inline-status">
+      <span>${running.map(([id, info]) => `${escapeHtml(getFirstName(getUserLabel(boot, id)))} · ${info.turnsDone} / ${info.totalTurns} turns`).join(' · ')}</span>
+      <button type="button" class="btn btn-sm btn-outline" data-discover-tab="ai_chats">View icebreakers</button>
+    </div>` : '';
 
-  return `
-    ${
-      runningEntries.length
-        ? `<div class="card card-lavender" style="padding:12px 18px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
-             <span>
-               ✨ <strong>${runningEntries.length} AI chat${runningEntries.length > 1 ? 's' : ''}</strong> running behind the scenes (${runningEntries
-                 .map(([cid, info]) => `${escapeHtml(getFirstName(getUserLabel(boot, cid)))} ${info.turnsDone}/${info.totalTurns}`)
-                 .join(', ')})
-             </span>
-             <button class="btn btn-sm btn-outline" data-discover-tab="ai_chats">Open AI Wingmate Chats →</button>
-           </div>`
-        : ''
-    }
+  if (!current) {
+    return `${inProgress}
+      <section class="social-empty">
+        <h2>${candidates.length ? 'You’ve seen every profile' : 'No profiles to browse yet'}</h2>
+        <p>${candidates.length ? 'Review your icebreakers or look through the profiles again.' : 'New profiles will appear here when they’re ready to share.'}</p>
+        <div class="social-actions">
+          <button class="btn btn-primary" data-discover-tab="ai_chats">View icebreakers</button>
+          ${candidates.length ? '<button class="btn btn-outline" id="btn-reset-deck">Browse again</button>' : ''}
+        </div>
+      </section>`;
+  }
 
-    ${
-      current
-        ? (() => {
-            const firstName = getFirstName(current.display_name);
-            const alreadyChatted = chattedIds.has(current.user_id);
-            return `
-              <div class="swipe-stage">
-                <div class="muted" style="font-size:0.86rem;font-weight:700;">
-                  Profile ${candidates.length - remaining.length + 1} of ${candidates.length} · Drag card left/right or use the buttons below
-                </div>
+  const candidateId = escapeHtml(current.user_id);
+  const alreadyChatted = convs.some((c) =>
+    (c.user_a_id === activeId ? c.user_b_id : c.user_a_id) === current.user_id
+  );
+  const groups = [
+    ['Interests', current.interests],
+    ['Things to do together', current.preferred_shared_activities],
+    ['Values', current.personal_values],
+  ].filter(([, values]) => values?.length);
 
-                <div class="swipe-deck-wrap">
-                  ${nextUp ? '<div class="swipe-card-behind" aria-hidden="true"></div>' : ''}
-                  <article
-                    class="swipe-card"
-                    id="active-swipe-card"
-                    data-candidate-id="${escapeHtml(current.user_id)}"
-                  >
-                    <div class="swipe-stamp swipe-stamp-nope" id="stamp-nope">PASS</div>
-                    <div class="swipe-stamp swipe-stamp-yes" id="stamp-yes">LET'S CHAT!</div>
-
-                    <div class="swipe-avatar-banner" style="background:linear-gradient(135deg, ${escapeHtml(
-                      current.avatar_color || '#FFD89C'
-                    )}33, #FFF8EF);">
-                      <span>${escapeHtml(current.avatar_emoji || '✨')}</span>
-                    </div>
-
-                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
-                      <h2 style="margin-bottom:0;">${escapeHtml(current.display_name)}</h2>
-                      <span class="pill-badge badge-sage">18+ Approved</span>
-                    </div>
-
-                    <p style="font-size:0.95rem;margin-bottom:12px;">
-                      ${escapeHtml(current.relationship_intentions || 'Open to getting to know someone naturally.')}
-                    </p>
-
-                    <div class="field-group" style="margin-bottom:10px;">
-                      <strong style="font-size:0.84rem;">Interests</strong>
-                      <div class="tag-list">
-                        ${(current.interests || []).map((i) => `<span class="tag">${escapeHtml(i)}</span>`).join('')}
-                      </div>
-                    </div>
-
-                    <div class="field-group" style="margin-bottom:10px;">
-                      <strong style="font-size:0.84rem;">Favourite Shared Activities</strong>
-                      <div class="tag-list">
-                        ${(current.preferred_shared_activities || [])
-                          .map((a) => `<span class="tag" style="background:var(--wm-sage-soft);">${escapeHtml(a)}</span>`)
-                          .join('')}
-                      </div>
-                    </div>
-
-                    <div class="field-group" style="margin-bottom:0;">
-                      <strong style="font-size:0.84rem;">Values</strong>
-                      <div class="tag-list">
-                        ${(current.personal_values || [])
-                          .map((v) => `<span class="tag" style="background:var(--wm-lavender-soft);">${escapeHtml(v)}</span>`)
-                          .join('')}
-                      </div>
-                    </div>
-
-                    ${
-                      alreadyChatted
-                        ? `<div style="margin-top:12px;font-size:0.82rem;" class="pill-badge badge-lavender">
-                             🤖 You already have a Wingmate AI chat with ${escapeHtml(firstName)}
-                           </div>`
-                        : ''
-                    }
-                  </article>
-                </div>
-
-                <div class="swipe-actions">
-                  <button
-                    type="button"
-                    class="btn btn-outline"
-                    id="btn-swipe-left"
-                    data-candidate-id="${escapeHtml(current.user_id)}"
-                  >
-                    ✕ Pass (Swipe Left)
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-primary"
-                    id="btn-swipe-right"
-                    data-candidate-id="${escapeHtml(current.user_id)}"
-                  >
-                    💘 Help me get together with ${escapeHtml(firstName)}
-                  </button>
-                </div>
-              </div>
-            `;
-          })()
-        : `
-          <div class="card card-peach" style="text-align:center;padding:36px 24px;max-width:560px;margin:16px auto;">
-            <div style="font-size:2.6rem;margin-bottom:8px;">✨</div>
-            <h2>You've seen everyone in the deck!</h2>
-            <p class="muted">
-              Check <strong>AI Wingmate Chats</strong> to see how your AI conversations are going, or browse skipped profiles again.
-            </p>
-            <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;margin-top:14px;">
-              <button class="btn btn-primary" data-discover-tab="ai_chats">🤖 Open AI Wingmate Chats →</button>
-              <button class="btn btn-outline" id="btn-reset-deck">🔄 Browse Profiles Again</button>
-            </div>
+  return `${inProgress}
+    <section class="swipe-stage" aria-label="Browse profiles">
+      <div class="swipe-deck-wrap">
+        <article class="swipe-card" id="active-swipe-card" data-candidate-id="${candidateId}">
+          <div class="swipe-stamp swipe-stamp-nope" id="stamp-nope">PASS</div>
+          <div class="swipe-stamp swipe-stamp-yes" id="stamp-yes">SAY HELLO</div>
+          <div class="swipe-avatar-banner">
+            <span aria-hidden="true">${escapeHtml(current.avatar_emoji || '✨')}</span>
+            <p>${candidates.length - remaining.length + 1} of ${candidates.length} profiles</p>
           </div>
-        `
-    }
-  `;
+          <div class="discover-profile">
+            <h2>${escapeHtml(current.display_name)}</h2>
+            ${current.relationship_intentions ? `<p>${escapeHtml(current.relationship_intentions)}</p>` : ''}
+            ${groups.map(([label, values]) => `
+              <section class="discover-profile-field">
+                <h3>${label}</h3>
+                <ul>${values.map((value) => `<li>${escapeHtml(value)}</li>`).join('')}</ul>
+              </section>`
+            ).join('')}
+            ${alreadyChatted ? '<p class="discover-profile-note">You already have an icebreaker with this person.</p>' : ''}
+          </div>
+        </article>
+        <div class="swipe-actions">
+          <p>Swipe the card or choose an action.</p>
+          <div class="social-actions">
+            <button type="button" class="btn btn-outline" id="btn-swipe-left" data-candidate-id="${candidateId}">Pass</button>
+            <button type="button" class="btn btn-primary" id="btn-swipe-right" data-candidate-id="${candidateId}">Ask my Wingmate to say hi</button>
+          </div>
+        </div>
+      </div>
+    </section>`;
 }
 
 function renderAiChatsSection(boot, activeId, candidates, convs, intros) {
@@ -284,14 +130,11 @@ function renderAiChatsSection(boot, activeId, candidates, convs, intros) {
 
   if (!convs.length && !runningEntries.length) {
     return `
-      <div class="card card-peach" style="text-align:center;padding:36px 24px;">
-        <div style="font-size:2.6rem;margin-bottom:8px;">🤖</div>
-        <h2>No AI Wingmate Chats Yet</h2>
-        <p class="muted">
-          Swipe right on someone in <strong>Browse Profiles</strong> to kick off a live AI-to-AI chat behind the scenes!
-        </p>
-        <button class="btn btn-primary" data-discover-tab="browse">🔥 Browse Profiles →</button>
-      </div>
+      <section class="social-empty">
+        <h2>No icebreakers yet</h2>
+        <p>Choose a profile and ask your Wingmate to say hi.</p>
+        <button class="btn btn-primary" data-discover-tab="browse">Browse profiles</button>
+      </section>
     `;
   }
 
@@ -340,18 +183,19 @@ function renderAiChatsSection(boot, activeId, candidates, convs, intros) {
           const isSelected = activeConv && c.conv_id === activeConv.conv_id;
           const isBg = Boolean(state.runningChats[pid]);
           const statusLabel = introForThread?.mutual_approved
-            ? '🏮 Mutual Match!'
+            ? 'Matched'
             : isBg
-            ? `⏳ Chatting (${state.runningChats[pid].turnsDone}/${state.runningChats[pid].totalTurns})`
+            ? `Chatting · ${state.runningChats[pid].turnsDone}/${state.runningChats[pid].totalTurns}`
             : introForThread
-            ? '✨ Intro Ready'
-            : 'In Progress';
+            ? 'Ready to review'
+            : 'In progress';
 
           return `
             <button
               type="button"
               class="chat-thread-pill ${isSelected ? 'active' : ''}"
               data-open-conv="${escapeHtml(c.conv_id)}"
+              aria-pressed="${Boolean(isSelected)}"
             >
               <span style="font-size:1.5rem;">${escapeHtml(pInfo.avatar_emoji || '✨')}</span>
               <div>
@@ -364,6 +208,7 @@ function renderAiChatsSection(boot, activeId, candidates, convs, intros) {
         .join('')}
     </div>
 
+    ${inProgress ? `
     <section class="ai-stage" aria-label="AI-to-AI Live Stage">
       <div class="ai-actor-card ${speakingId === activeId ? 'speaking' : ''}">
         <div class="ai-actor-orb" style="background:var(--wm-coral-soft);">
@@ -388,7 +233,7 @@ function renderAiChatsSection(boot, activeId, candidates, convs, intros) {
             ? 'Synthesizing...'
             : activeConv
             ? `${agentTurnCount} turns`
-            : 'Gemini Orchestrator'
+            : 'Wingmate Orchestrator'
         }</span>
       </div>
 
@@ -408,8 +253,71 @@ function renderAiChatsSection(boot, activeId, candidates, convs, intros) {
         </div>
       </div>
     </section>
+    ` : ''}
 
-    <section class="card" style="padding:14px 18px;margin-bottom:18px;">
+    <section class="grid-2 discover-review-grid">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+          <h3>Suggested introduction</h3>
+        </div>
+        ${
+          activeIntro
+            ? renderIntroCard(boot, activeIntro, activeId, partnerId, myDecision, partnerDecision)
+            : `<p class="muted">
+                 ${
+                   inProgress
+                     ? 'Your Wingmate AIs are still chatting behind the scenes—an explainable recommendation will appear right here as soon as they finish!'
+                     : 'Select a completed chat thread to review its recommendation.'
+                 }
+               </p>`
+        }
+      </div>
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+          <h3>Icebreaker conversation</h3>
+          ${
+            activeConv
+              ? `<span class="pill-badge ${aiProviderLabel(activeConv.mode) ? 'badge-live' : 'badge-simulated'}">
+                   ${aiProviderLabel(activeConv.mode) ? `Live ${aiProviderLabel(activeConv.mode)}` : 'Simulated Fallback'}
+                 </span>`
+              : `<span class="pill-badge badge-lavender">Starting...</span>`
+          }
+        </div>
+        ${
+          activeConv && activeConv.messages?.length
+            ? `<div class="agent-chat-list">
+                ${activeConv.messages
+                  .map((m) => {
+                    const isOrch = m.speaker_user_id === 'orchestrator';
+                    const isA = m.speaker_user_id === activeId;
+                    const bg = isOrch ? '#F1ECFB' : isA ? '#FFE7E3' : '#E8F4ED';
+                    return `
+                      <div class="agent-turn">
+                        <div class="agent-avatar" style="background:${bg};">
+                          ${escapeHtml(m.avatar_emoji || '✨')}
+                        </div>
+                        <div class="agent-turn-body" style="${isOrch ? 'background:#FAF7FF;border-color:#C8B6E8;' : ''}">
+                          <div class="agent-turn-meta">
+                            <span>${escapeHtml(m.speaker_label)}</span>
+                            <div style="display:flex;gap:6px;align-items:center;">
+                              ${m.nudge_applied ? '<span class="provenance-chip prov-tentative">steered</span>' : ''}
+                              <span class="provenance-chip prov-explicit">${escapeHtml(m.topic || 'turn')}</span>
+                            </div>
+                          </div>
+                          <div>${escapeHtml(m.text)}</div>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join('')}
+               </div>`
+            : `<p class="muted">Starting AI-to-AI conversation behind the scenes...</p>`
+        }
+      </div>
+
+    </section>
+    <details class="social-disclosure discover-chat-controls" id="discover-chat-controls">
+      <summary>Guide the icebreaker</summary>
       <div class="grid-2" style="gap:14px;align-items:end;">
         <div class="field-group" style="margin-bottom:0;">
           <label class="field-label" for="ai-focus-input" style="font-size:0.85rem;">
@@ -464,10 +372,10 @@ function renderAiChatsSection(boot, activeId, candidates, convs, intros) {
              </div>`
           : ''
       }
-    </section>
+    </details>
 
-    <details class="isolation-box">
-      <summary>🔒 Context Isolation Inspector — See what each AI can (and cannot) access</summary>
+    <details class="isolation-box" id="discover-context">
+      <summary>What your Wingmates can see</summary>
       <p class="muted" style="font-size:0.86rem;margin-top:8px;">
         Agent A never reads Agent B's private context (and vice versa). Only approved fields are sent, and cross-agent replies are wrapped as untrusted data.
       </p>
@@ -483,82 +391,17 @@ function renderAiChatsSection(boot, activeId, candidates, convs, intros) {
       </div>
     </details>
 
-    <section class="grid-2" style="margin-bottom:24px;">
-      <div class="card">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-          <h3>Agent Conversation</h3>
-          ${
-            activeConv
-              ? `<span class="pill-badge ${activeConv.mode === 'gemini' ? 'badge-live' : 'badge-simulated'}">
-                   ${activeConv.mode === 'gemini' ? `Live Gemini (${escapeHtml(boot.gemini_model)})` : 'Simulated Fallback'}
-                 </span>`
-              : `<span class="pill-badge badge-lavender">Starting...</span>`
-          }
-        </div>
-        ${
-          activeConv && activeConv.messages?.length
-            ? `<div class="agent-chat-list">
-                ${activeConv.messages
-                  .map((m) => {
-                    const isOrch = m.speaker_user_id === 'orchestrator';
-                    const isA = m.speaker_user_id === activeId;
-                    const bg = isOrch ? '#F1ECFB' : isA ? '#FFE7E3' : '#E8F4ED';
-                    return `
-                      <div class="agent-turn">
-                        <div class="agent-avatar" style="background:${bg};">
-                          ${escapeHtml(m.avatar_emoji || '✨')}
-                        </div>
-                        <div class="agent-turn-body" style="${isOrch ? 'background:#FAF7FF;border-color:#C8B6E8;' : ''}">
-                          <div class="agent-turn-meta">
-                            <span>${escapeHtml(m.speaker_label)}</span>
-                            <div style="display:flex;gap:6px;align-items:center;">
-                              ${m.nudge_applied ? '<span class="provenance-chip prov-tentative">steered</span>' : ''}
-                              <span class="provenance-chip prov-explicit">${escapeHtml(m.topic || 'turn')}</span>
-                            </div>
-                          </div>
-                          <div>${escapeHtml(m.text)}</div>
-                        </div>
-                      </div>
-                    `;
-                  })
-                  .join('')}
-               </div>`
-            : `<p class="muted">Starting AI-to-AI conversation behind the scenes...</p>`
-        }
-      </div>
-
-      <div class="card card-peach">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-          <h3>Private Introduction Recommendation</h3>
-          <span class="pill-badge badge-coral">No % Score · Explainable</span>
-        </div>
-        ${
-          activeIntro
-            ? renderIntroCard(boot, activeIntro, activeId, partnerId, myDecision, partnerDecision)
-            : `<p class="muted">
-                 ${
-                   inProgress
-                     ? 'Your Wingmate AIs are still chatting behind the scenes—an explainable recommendation will appear right here as soon as they finish!'
-                     : 'Select a completed chat thread to review its recommendation.'
-                 }
-               </p>`
-        }
-      </div>
-    </section>
   `;
 }
 
 function renderHoomanChatsSection(boot, activeId, candidates, sessions) {
   if (!sessions.length) {
     return `
-      <div class="card card-peach" style="text-align:center;padding:36px 24px;">
-        <div style="font-size:2.6rem;margin-bottom:8px;">💬</div>
-        <h2>No Hooman Chats Yet</h2>
-        <p class="muted" style="max-width:480px;margin:0 auto 16px;">
-          Once both of you approve an AI Wingmate introduction, your human-to-human chat thread appears right here!
-        </p>
-        <button class="btn btn-primary" data-discover-tab="ai_chats">🤖 Check AI Wingmate Chats →</button>
-      </div>
+      <section class="social-empty">
+        <h2>No Hooman Chats yet</h2>
+        <p>When you both agree to meet, your conversation will appear here.</p>
+        <button class="btn btn-primary" data-discover-tab="ai_chats">View icebreakers</button>
+      </section>
     `;
   }
 
@@ -569,8 +412,8 @@ function renderHoomanChatsSection(boot, activeId, candidates, sessions) {
   const partnerInfo =
     candidates.find((c) => c.user_id === partnerId) || boot.demo_profiles?.[partnerId] || {};
   const consent = activeSession.connection_consent || {};
-  const myChoice = consent.choices?.[activeId] || 'undecided';
-  const partnerChoice = consent.choices?.[partnerId] || 'undecided';
+  const askedToChat = ['request_messaging', 'request_contact_exchange'].includes(consent.choices?.[activeId]);
+  const partnerAskedToChat = consent.choices?.[partnerId] === 'request_messaging';
   const hthMessages = activeSession.heart_to_heart?.messages || [];
   const privMessages = consent.private_messages || [];
 
@@ -584,16 +427,17 @@ function renderHoomanChatsSection(boot, activeId, candidates, sessions) {
           const msgCount = (sc.private_messages || []).length + (s.heart_to_heart?.messages || []).length;
           const isSelected = s.session_id === activeSession.session_id;
           const statusText = sc.contact_exchange_unlocked
-            ? '🤝 Contact Exchanged'
+            ? 'Contacts shared'
             : sc.messaging_unlocked
-            ? `💬 ${msgCount} msg${msgCount === 1 ? '' : 's'}`
-            : '🔒 Consent Needed';
+            ? `${msgCount} message${msgCount === 1 ? '' : 's'}`
+            : 'Chat private';
 
           return `
             <button
               type="button"
               class="chat-thread-pill ${isSelected ? 'active' : ''}"
               data-open-hooman="${escapeHtml(s.session_id)}"
+              aria-pressed="${isSelected}"
             >
               <span style="font-size:1.5rem;">${escapeHtml(pInfo.avatar_emoji || '✨')}</span>
               <div>
@@ -627,15 +471,15 @@ function renderHoomanChatsSection(boot, activeId, candidates, sessions) {
                    data-call-action="start"
                    data-session-id="${escapeHtml(activeSession.session_id)}"
                  >
-                   📞 Call ${escapeHtml(getFirstName(getUserLabel(boot, partnerId)))}
+                   Call ${escapeHtml(getFirstName(getUserLabel(boot, partnerId)))}
                  </button>`
               : ''
           }
           <button class="btn btn-sm btn-sage" data-enter-session="${escapeHtml(activeSession.session_id)}">
-            🏮 Play in Lantern Quay
+            Visit Lantern Quay
           </button>
           <button class="btn btn-sm btn-outline" data-nav="connections">
-            ⚙️ Consent &amp; Safety
+            Connections
           </button>
         </div>
       </div>
@@ -705,29 +549,25 @@ function renderHoomanChatsSection(boot, activeId, candidates, sessions) {
             </div>
           `
           : `
-            <div class="card card-peach" style="padding:20px;">
-              <h4 style="margin-bottom:6px;">🔒 Mutual Consent Required Before Direct Messaging</h4>
-              <p class="muted" style="font-size:0.9rem;">
-                Wingmate keeps Hooman Chat locked until both participants independently opt in—so neither person ever gets unsolicited messages.
-              </p>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
-                <span class="pill-badge ${myChoice === 'request_messaging' || myChoice === 'request_contact_exchange' ? 'badge-sage' : 'badge-simulated'}">
-                  You: ${escapeHtml(myChoice)}
-                </span>
-                <span class="pill-badge ${partnerChoice === 'request_messaging' || partnerChoice === 'request_contact_exchange' ? 'badge-sage' : 'badge-simulated'}">
-                  ${escapeHtml(getFirstName(getUserLabel(boot, partnerId)))}: ${escapeHtml(partnerChoice)}
-                </span>
-              </div>
-              <div style="display:flex;gap:10px;flex-wrap:wrap;">
+            <div class="social-lock-panel">
+              <h4>Open Hooman Chat?</h4>
+              <p>${askedToChat
+                ? 'Your choice is saved. Chat opens when your match also opts in.'
+                : partnerAskedToChat
+                ? 'Your match has asked to open chat. You can choose whether to join.'
+                : 'Both of you need to opt in before either person can message or call.'}</p>
+              <div class="social-actions">
                 <button
                   class="btn btn-primary btn-sm"
                   data-hooman-request-msg="${escapeHtml(activeSession.session_id)}"
+                  ${askedToChat ? 'disabled' : ''}
                 >
-                  💬 Request Private Hooman Chat
+                  ${askedToChat ? 'Request sent' : 'Request chat'}
                 </button>
-                <button class="btn btn-secondary btn-sm" data-switch-user="${escapeHtml(partnerId)}">
-                  Switch to ${escapeHtml(getFirstName(getUserLabel(boot, partnerId)))} to Consent →
-                </button>
+                ${boot.auth_user?.is_demo && boot.demo_profiles?.[partnerId]
+                  ? `<button class="btn btn-outline btn-sm" data-switch-user="${escapeHtml(partnerId)}">
+                       Switch to ${escapeHtml(getFirstName(getUserLabel(boot, partnerId)))}
+                     </button>` : ''}
               </div>
             </div>
           `

@@ -1,0 +1,475 @@
+.quay-welcome,
+.quay-home,
+.quay-guide,
+.quay-topbar {
+  --quay-ink: #183b39;
+  color: var(--quay-ink);
+  font-family: "DM Sans", "Segoe UI", sans-serif;
+}
+
+body:has(.quay-home, .quay-welcome) {
+  background: #edf5f2;
+}
+
+.quay-ribbon,
+.quay-topbar .nav-btn.active {
+  background: #214845;
+}
+
+.quay-topbar .brand-mark {
+  color: var(--quay-ink);
+  font-family: inherit;
+}
+
+.quay-welcome {
+  width: min(1160px, calc(100% - 48px));
+  margin-inline: auto;
+  padding-bottom: 50px;
+}
+
+.quay-masthead {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding-block: 22px;
+  border-bottom: 1px solid #c4d6d1;
+}
+
+.quay-wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 1.3rem;
+  font-weight: 700;
+}
+
+.quay-brand-lantern {
+  position: relative;
+  display: inline-block;
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  background: #113b3e;
+  flex: 0 0 34px;
+}
+
+.quay-brand-lantern::before {
+  position: absolute;
+  inset: 8px 9px 8px;
+  border: 2px solid #ffd99e;
+  border-radius: 48%;
+  background: linear-gradient(90deg, #c76a35, #ffcb78 49%, #c76a35);
+  box-shadow: 0 0 8px #ffbb6c70;
+  content: "";
+}
+
+.quay-brand-lantern::after {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 50%;
+  width: 5px;
+  border-block: 3px solid #ffd99e;
+  transform: translateX(-50%);
+  content: "";
+}
+
+.quay-masthead-right {
+  display: flex;
+  align-items: center;
+  gap: clamp(12px, 3vw, 30px);
+  font-size: 0.9rem;
+}
+
+.quay-masthead a {
+  color: inherit;
+  text-underline-offset: 4px;
+}
+
+.quay-masthead .quay-wordmark,
+.quay-masthead .quay-account-link {
+  text-decoration: none;
+}
+
+.quay-account-link {
+  padding: 7px 13px;
+  border: 1px solid #a4bcb5;
+  border-radius: 9px;
+  background: #f8fcf9;
+  font-weight: 700;
+}
+
+.quay-split {
+  position: relative;
+  display: flex;
+  align-items: center;
+  isolation: isolate;
+  min-height: clamp(520px, 52vw, 640px);
+  overflow: hidden;
+  border: 1px solid #254b52;
+  border-radius: 22px;
+  margin-top: 24px;
+  background: #092932;
+  color: #f2f8f3;
+}
+
+.quay-welcome-copy {
+  position: relative;
+  z-index: 1;
+  width: min(100%, 650px);
+  padding: clamp(30px, 5.15vw, 72px);
+}
+
+.quay-welcome-copy h1 {
+  margin: 0 0 20px;
+  color: #f2f8f3;
+  font: 700 clamp(3rem, 5.3vw, 5.3rem)/0.99 "DM Sans", "Segoe UI", sans-serif;
+  letter-spacing: -0.065em;
+}
+
+.quay-welcome-copy h1 span {
+  color: #ffd595;
+}
+
+.quay-welcome-copy p {
+  max-width: 43ch;
+  margin: 0 0 22px;
+  color: #d9ebe5;
+  line-height: 1.55;
+}
+
+.quay-demo {
+  margin-top: 34px;
+  padding-top: 20px;
+  border-top: 1px solid #809a9680;
+}
+
+.quay-demo h2,
+.quay-guide h2 {
+  margin: 0 0 6px;
+  color: var(--quay-ink);
+  font: 700 1.05rem/1.3 "DM Sans", "Segoe UI", sans-serif;
+}
+
+.quay-demo h2 {
+  color: #f2f8f3;
+}
+
+.quay-demo p {
+  margin-bottom: 16px;
+  font-size: 0.9rem;
+}
+
+.quay-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.quay-actions .btn-primary {
+  background: #ffd595;
+  border-color: #ffd595;
+  color: #183b39;
+}
+
+.quay-actions .btn-primary:hover {
+  background: #ffe9c3;
+}
+
+.quay-actions .btn-outline {
+  border-color: #95b1af;
+  background: #102f39;
+  color: #f2f8f3;
+}
+
+.quay-actions .btn-outline:hover {
+  background: #254b52;
+}
+
+.quay-welcome-copy .quay-provider {
+  margin: 12px 0 0;
+  color: #b5cdc9;
+  font-size: 0.8rem;
+}
+
+.quay-artwork {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  overflow: hidden;
+  background: #122e34;
+}
+
+.quay-artwork img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 55%;
+}
+
+.quay-artwork::after {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, #092932 3%, #092932f5 26%, #092932ad 45%, #09293222 70%, transparent);
+  content: "";
+}
+
+.quay-artwork figcaption {
+  position: absolute;
+  z-index: 1;
+  right: 20px;
+  bottom: 20px;
+  padding: 6px 11px;
+  border: 1px solid #a8bfbd80;
+  border-radius: 8px;
+  background: #092932ef;
+  color: #fff5e4;
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+
+.quay-welcome-copy .quay-greeting {
+  margin-bottom: 14px;
+  font-weight: 700;
+}
+
+.quay-guide {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+  margin-top: 24px;
+}
+
+.quay-guide article {
+  padding-block: 16px;
+  border-top: 1px solid #c4d6d1;
+}
+
+.quay-guide p {
+  margin: 0;
+  line-height: 1.55;
+}
+
+.signin-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  align-items: stretch;
+  width: min(100%, 915px);
+  margin: clamp(22px, 5vw, 56px) auto 0;
+  overflow: hidden;
+  border: 1px solid #c4d6d1;
+  border-radius: 22px;
+  background: #fff;
+}
+
+.signin-art {
+  position: relative;
+  min-height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: #123237;
+}
+
+.signin-art img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 49%;
+}
+
+.signin-art figcaption {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 48px 24px 18px;
+  background: linear-gradient(transparent, #092932e8);
+  color: #fff6e9;
+  font-weight: 700;
+}
+
+.signin-card {
+  min-width: 0;
+  padding: clamp(22px, 5vw, 50px);
+}
+
+.signin-card h1 {
+  margin: 0 0 18px;
+  color: #173b39;
+  font: 700 clamp(1.85rem, 4vw, 3rem)/1.04 "DM Sans", "Segoe UI", sans-serif;
+  letter-spacing: -0.05em;
+}
+
+.signin-subtitle {
+  color: #466660;
+}
+
+.signin-providers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.signin-card .signin-providers {
+  display: grid;
+}
+
+.signin-providers .btn {
+  justify-content: center;
+  border-color: #a4bcb5;
+  color: #173b39;
+  text-decoration: none;
+}
+
+.signin-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 17px 0;
+  color: #486560;
+  font-size: 0.85rem;
+}
+
+.signin-divider::before,
+.signin-divider::after {
+  flex: 1;
+  height: 1px;
+  background: #d5e1dd;
+  content: "";
+}
+
+.signin-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 16px;
+  border-radius: 11px;
+  background: #edf5f2;
+}
+
+.signin-tabs .tab-btn {
+  min-width: 0;
+  border-radius: 8px;
+}
+
+.signin-tabs .tab-btn.active,
+.signin-card .signin-submit {
+  background: #214845;
+  color: #fffaf0;
+}
+
+.signin-card .signin-submit {
+  width: 100%;
+  justify-content: center;
+}
+
+.signin-card .signin-submit:enabled:hover {
+  background: #32625d;
+}
+
+.signin-age,
+.signin-avatars {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.signin-age {
+  margin-bottom: 14px;
+}
+
+.signin-notice,
+.signin-card #auth-error-box:not(:empty) {
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: #fff0df;
+  color: #733f29;
+  font-size: 0.9rem;
+}
+
+.signin-card #auth-error-box:not(:empty) {
+  margin-top: 12px;
+}
+
+.signin-links {
+  margin-bottom: 18px;
+}
+
+@media (max-width: 720px) {
+  .quay-welcome {
+    width: calc(100% - 28px);
+  }
+
+  .quay-guide {
+    grid-template-columns: 1fr;
+  }
+
+  .quay-split {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-radius: 20px;
+  }
+
+  .quay-welcome-copy {
+    order: 2;
+    padding: 23px 22px 28px;
+  }
+
+  .quay-welcome-copy h1 {
+    font-size: clamp(2.2rem, 9vw, 3.7rem);
+  }
+
+  .quay-artwork {
+    position: relative;
+    inset: auto;
+    width: 100%;
+    height: clamp(185px, 44vw, 315px);
+  }
+
+  .quay-artwork::after {
+    background: linear-gradient(0deg, #092932 0%, transparent 36%);
+  }
+
+  .quay-artwork figcaption {
+    right: 12px;
+    bottom: 12px;
+  }
+
+  .quay-guide {
+    gap: 0;
+  }
+}
+
+@media (max-width: 620px) {
+  .signin-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .signin-art {
+    display: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .quay-topbar .topbar-inner {
+    gap: 8px;
+    padding: 10px 14px;
+  }
+
+  .quay-topbar .nav-links {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 100%;
+    gap: 4px;
+  }
+
+  .quay-topbar .nav-btn {
+    min-height: 38px;
+    padding: 5px 4px;
+    font-size: 0.84rem;
+  }
+}

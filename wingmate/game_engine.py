@@ -304,8 +304,8 @@ def handle_heart_to_heart_action(
                 "sent_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
         )
-        # Clear postponed state for responder once they share
         h["postponed_by"] = [uid for uid in h.get("postponed_by", []) if uid != actor_id]
+        h["declined_by"] = [uid for uid in h.get("declined_by", []) if uid != actor_id]
         return session
 
     if action == "postpone":
@@ -362,10 +362,14 @@ def handle_connection_consent(
         raise ValueError("Invalid connection choice.")
 
     c["choices"][actor_id] = choice
-    if choice == "request_contact_exchange" and contact_note.strip():
+    if choice == "request_contact_exchange":
         # Intentionally bypass contact-redaction ONLY when user explicitly submits their own card for double-consent exchange
         clean_note = str(contact_note).strip()[:120]
-        c.setdefault("contact_cards", {})[actor_id] = clean_note
+        cards = c.setdefault("contact_cards", {})
+        if clean_note:
+            cards[actor_id] = clean_note
+        else:
+            cards.pop(actor_id, None)
 
     if choice == "end_connection":
         session["status"] = "ended"

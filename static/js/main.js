@@ -20,10 +20,20 @@ import { getPartnerUserId, showToast, state } from './state.js';
 
 let bowlingAnimFrame = null;
 let pollTimer = null;
+let quayWalk = null;
+let lakeside = null;
 
 async function refreshBootstrap(silent = false) {
   try {
-    state.bootstrap = await apiGet('/api/bootstrap');
+    const next = await apiGet('/api/bootstrap');
+    const previous = state.bootstrap;
+    state.bootstrap = next;
+    if (
+      silent && (quayWalk || lakeside || document.querySelector('.workshop'))
+      && previous?.authenticated === next.authenticated
+      && previous.active_user_id === next.active_user_id
+      && JSON.stringify(previous.world_session) === JSON.stringify(next.world_session)
+    ) return;
     render();
   } catch (err) {
     if (!silent) showToast(err.message);
@@ -56,12 +66,11 @@ function render() {
   const boot = state.bootstrap;
 
   if (!boot.authenticated) {
-    root.innerHTML = `
-      ${renderAuthScreen(boot)}
-      <footer class="footer-note">
-        Wingmate Hackathon MVP · Real SQLite Accounts &amp; Sessions · Adults 18+ · Never claims AI predicts romantic love.
-      </footer>
-    `;
+    quayWalk?.dispose();
+    quayWalk = null;
+    lakeside?.dispose();
+    lakeside = null;
+    root.innerHTML = renderAuthScreen(boot);
     bindAuthEvents();
     return;
   }
@@ -74,6 +83,13 @@ function render() {
   else if (state.route === 'profile') bodyHtml = renderProfile(boot);
   else bodyHtml = renderHome(boot);
 
+  const existingWalk = root.querySelector('#quay-walk');
+  const existingLakeside = root.querySelector('#hth-visual');
+  const existingWorkshop = root.querySelector('.workshop');
+  const previousSocial = root.querySelector('.social-page');
+  const heartDrafts = ['hth-reply-input', 'hth-contact-input']
+    .map((id) => [id, root.querySelector('#' + id)?.value]);
+  const questionsOpen = root.querySelector('.hth-more')?.open;
   root.innerHTML = `
     ${renderHeader(boot, state.route)}
     <main class="main-container">${bodyHtml}</main>
@@ -82,8 +98,107 @@ function render() {
     </footer>
   `;
 
+  syncQuayWalk(root, boot, existingWalk);
+  const heartStage = root.querySelector('#hth-visual');
+  if (heartStage && existingLakeside && heartStage.dataset.visit === existingLakeside.dataset.visit
+      && heartStage.dataset.person === existingLakeside.dataset.person) {
+    for (const [id, draft] of heartDrafts) {
+      const input = root.querySelector('#' + id);
+      if (input && draft !== undefined) input.value = draft;
+    }
+    root.querySelector('.hth-more').open = questionsOpen;
+  }
+  syncLakeside(heartStage, existingLakeside);
+  restoreWorkshopDraft(root.querySelector('.workshop'), existingWorkshop);
+  restoreSocialDraft(root.querySelector('.social-page'), previousSocial);
   bindEvents();
   syncBowlingCanvas();
+}
+
+function restoreSocialDraft(current, previous) {
+  if (!current || !previous
+      || current.dataset.viewer !== previous.dataset.viewer
+      || current.dataset.visit !== previous.dataset.visit) return;
+  for (const detail of previous.querySelectorAll('details[id][open]')) {
+    const replacement = current.querySelector('#' + detail.id);
+    if (replacement) replacement.open = true;
+  }
+  const previousContact = previous.querySelector('#contact-card-input');
+  const contact = current.querySelector('#contact-card-input');
+  if (contact && previousContact && previousContact.value !== previousContact.defaultValue) {
+    contact.value = previousContact.value;
+  }
+}
+
+function restoreWorkshopDraft(current, previous) {
+  if (!current || !previous) return;
+  const keys = ['workshopVersion', 'visit', 'actor'];
+  if (keys.some((key) => current.dataset[key] !== previous.dataset[key])) return;
+  const oldForm = previous.querySelector('form');
+  const newForm = current.querySelector('form');
+  if (!oldForm || oldForm.id !== newForm?.id) return;
+  const draft = new FormData(oldForm);
+  for (const input of newForm.querySelectorAll('input[name]')) {
+    if (input.type === 'radio') input.checked = draft.get(input.name) === input.value;
+    else input.value = draft.get(input.name) || '';
+  }
+}
+
+function syncLakeside(stage, existing) {
+  if (stage && existing && stage.dataset.visit === existing.dataset.visit && lakeside) {
+    existing.dataset.person = stage.dataset.person;
+    stage.replaceWith(existing);
+    return;
+  }
+  lakeside?.dispose();
+  lakeside = null;
+  if (!stage) return;
+  import('./components/lakeside_scene.js').then(({ mountLakeside }) => {
+    if (stage.isConnected) lakeside = mountLakeside(stage);
+  }).catch(() => {
+    // The illustrated lakeside backdrop remains available when WebGL cannot render.
+  });
+}
+
+function syncQuayWalk(root, boot, existing) {
+  const stage = root.querySelector('#quay-walk');
+  if (stage && existing && stage.dataset.visit === existing.dataset.visit
+      && stage.dataset.person === existing.dataset.person && quayWalk) {
+    stage.replaceWith(existing);
+    return;
+  }
+  quayWalk?.dispose();
+  quayWalk = null;
+  if (!stage) return;
+  import('./components/quay_walk.js').then(({ mountQuayWalk }) => {
+    if (!stage.isConnected) return;
+    const session = boot.world_session;
+    quayWalk = mountQuayWalk(stage, boot, sendGameInvite, (position) =>
+      apiPost('/api/world/presence', { session_id: session.session_id, ...position })
+    );
+  }).catch(() => {
+    if (!stage.isConnected) return;
+    stage.querySelector('[role="status"]').textContent =
+      'The 3D walk is unavailable in this browser. Choose Illustrated map to explore.';
+  });
+}
+
+async function sendGameInvite(locationId) {
+  const sid = state.bootstrap?.world_session?.session_id;
+  if (!sid) return;
+  try {
+    const res = await apiPost('/api/world/invite', {
+      session_id: sid,
+      action: 'send',
+      location_id: locationId,
+    });
+    state.bootstrap.world_session = res.world_session;
+    render();
+    const invite = res.world_session.extra_state?.pending_invite;
+    showToast(`Invite sent for ${invite?.location_name || locationId}.`);
+  } catch (err) {
+    showToast(err.message);
+  }
 }
 
 function syncBowlingCanvas() {
@@ -130,10 +245,22 @@ function syncBowlingCanvas() {
 }
 
 function bindAuthEvents() {
+  async function enterAccount(response, route = 'home') {
+    setAuthSession(response.token, response.user.user_id);
+    state.swipedIds = [];
+    state.activeConvId = null;
+    state.activeHoomanSessionId = null;
+    state.route = route;
+    if (window.location.pathname === '/sign-in') history.replaceState(null, '', '/');
+    await refreshBootstrap();
+    window.scrollTo(0, 0);
+  }
+
   document.querySelectorAll('[data-auth-tab]').forEach((el) => {
     el.addEventListener('click', () => {
       state.authTab = el.dataset.authTab;
       render();
+      document.querySelector('[data-auth-tab][aria-pressed="true"]')?.focus();
     });
   });
 
@@ -144,9 +271,11 @@ function bindAuthEvents() {
       document.querySelectorAll('[data-reg-avatar]').forEach((btn) => {
         btn.classList.remove('btn-primary');
         btn.classList.add('btn-outline');
+        btn.setAttribute('aria-pressed', 'false');
       });
       el.classList.remove('btn-outline');
       el.classList.add('btn-primary');
+      el.setAttribute('aria-pressed', 'true');
     });
   });
 
@@ -156,11 +285,7 @@ function bindAuthEvents() {
         const res = await apiPost('/api/auth/demo-login', {
           user_id: el.dataset.demoLogin,
         });
-        setAuthSession(res.token, res.user.user_id);
-        state.swipedIds = [];
-        state.activeConvId = null;
-        state.activeHoomanSessionId = null;
-        await refreshBootstrap();
+        await enterAccount(res);
         showToast(`Signed in as ${res.user.display_name}!`);
       } catch (err) {
         showToast(err.message);
@@ -175,15 +300,11 @@ function bindAuthEvents() {
     const errBox = document.getElementById('auth-error-box');
     try {
       const res = await apiPost('/api/auth/login', { email, password });
-      setAuthSession(res.token, res.user.user_id);
-      state.swipedIds = [];
-      state.activeConvId = null;
-      state.activeHoomanSessionId = null;
-      await refreshBootstrap();
+      await enterAccount(res);
       showToast(`Welcome back, ${res.user.display_name}!`);
     } catch (err) {
       if (errBox) {
-        errBox.innerHTML = `<div class="pill-badge badge-coral">${err.message}</div>`;
+        errBox.textContent = err.message;
       }
     }
   });
@@ -204,22 +325,47 @@ function bindAuthEvents() {
         avatar_emoji,
         age_confirmed,
       });
-      setAuthSession(res.token, res.user.user_id);
-      state.swipedIds = [];
-      state.activeConvId = null;
-      state.activeHoomanSessionId = null;
-      state.route = 'my-ai';
-      await refreshBootstrap();
+      await enterAccount(res, 'my-ai');
       showToast(`Account created! Welcome to Wingmate, ${res.user.display_name}!`);
     } catch (err) {
       if (errBox) {
-        errBox.innerHTML = `<div class="pill-badge badge-coral">${err.message}</div>`;
+        errBox.textContent = err.message;
       }
+    }
+  });
+
+  document.getElementById('auth-social-form')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const button = event.currentTarget.querySelector('button[type="submit"]');
+    button.disabled = true;
+    try {
+      const response = await apiPost('/api/auth/social/complete', {
+        display_name: document.getElementById('social-name').value,
+        age_confirmed: document.getElementById('social-age').checked,
+      });
+      await enterAccount(response, 'my-ai');
+    } catch (err) {
+      document.getElementById('auth-error-box').textContent = err.message;
+    } finally {
+      button.disabled = false;
     }
   });
 }
 
 function bindEvents() {
+  document.querySelectorAll('[data-link-signin]').forEach((link) => {
+    link.addEventListener('click', async () => {
+      link.disabled = true;
+      try {
+        const { url } = await apiPost('/api/auth/social/link', { provider: link.dataset.linkSignin });
+        window.location.assign(url);
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        link.disabled = false;
+      }
+    });
+  });
   document.querySelectorAll('[data-nav]').forEach((el) => {
     el.addEventListener('click', () => navigate(el.dataset.nav));
   });
@@ -281,6 +427,79 @@ function bindEvents() {
   });
 
   // My AI handlers
+  document.getElementById('btn-review-mcp-draft')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    const userId = state.bootstrap.active_user_id;
+    button.disabled = true;
+    try {
+      const { draft } = await apiGet('/api/profile/draft');
+      if (state.bootstrap.active_user_id !== userId || state.route !== 'my-ai') return;
+      if (!draft) {
+        state.bootstrap.profile_draft = null;
+        render();
+        showToast('No draft has arrived yet.');
+        return;
+      }
+      const existing = state.bootstrap.profile || {};
+      const approvedFields = {};
+      for (const { key } of PROFILE_REVIEW_FIELDS) {
+        approvedFields[key] = !Object.hasOwn(draft.fields, key)
+          && existing.information_provenance?.[key] === 'approved'
+          && Boolean(existing.sharing_permissions?.fields?.[key]);
+      }
+      state.myAiProvider = 'chatgpt';
+      state.myAiStep = 'mcp_review';
+      state.myAiDraft = {
+        draftId: draft.draft_id,
+        profile: { ...existing, ...draft.fields },
+        warnings: draft.warnings,
+        approvedFields,
+      };
+      render();
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  document.getElementById('btn-exit-mcp-review')?.addEventListener('click', () => {
+    state.myAiDraft = null;
+    state.myAiStep = 'start';
+    refreshBootstrap();
+  });
+
+  document.getElementById('btn-discard-mcp-draft')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    const userId = state.bootstrap.active_user_id;
+    button.disabled = true;
+    try {
+      await apiPost('/api/profile/draft/discard', { draft_id: state.myAiDraft.draftId });
+      if (state.bootstrap.active_user_id !== userId) return;
+      state.myAiDraft = null;
+      state.myAiStep = 'start';
+      await refreshBootstrap();
+      showToast('Private draft discarded.');
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  document.getElementById('btn-copy-chatgpt-draft-prompt')?.addEventListener('click', async () => {
+    const prompt = document.getElementById('chatgpt-draft-prompt');
+    try {
+      await navigator.clipboard.writeText(prompt.textContent.trim());
+      showToast('Draft prompt copied.');
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(prompt);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+    }
+  });
+
   document.getElementById('btn-bring-my-ai')?.addEventListener('click', () => {
     state.myAiStep = 'choose_ai';
     render();
@@ -451,10 +670,12 @@ function bindEvents() {
 
   document.getElementById('friendly-profile-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const draftId = state.myAiDraft?.draftId;
+    const userId = state.bootstrap.active_user_id;
     const cur = structuredClone(state.bootstrap.profile || {});
     cur.avatar_emoji = document.getElementById('myai-avatar-emoji')?.value || '🦊';
     cur.age_eligibility_confirmed = Boolean(document.getElementById('myai-age-18')?.checked);
-    cur.source_provider = `${state.myAiProvider || 'other'}_profile_import`;
+    cur.source_provider = draftId ? 'chatgpt_mcp_draft' : `${state.myAiProvider || 'other'}_profile_import`;
 
     cur.information_provenance = cur.information_provenance || {};
     cur.sharing_permissions = {
@@ -463,6 +684,7 @@ function bindEvents() {
       allow_virtual_world: cur.sharing_permissions?.allow_virtual_world ?? true,
       fields: { ...(cur.sharing_permissions?.fields || {}) },
     };
+    const socialStarter = state.bootstrap.profile?.source_provider === 'social_account';
 
     let approvedTotal = 0;
     const savedApprovedMap = {};
@@ -496,8 +718,16 @@ function bindEvents() {
     }
 
     try {
-      const res = await apiPost('/api/profile/import', { profile: cur });
-      state.myAiDraft = {
+      if (socialStarter && approvedTotal > 0) {
+        cur.sharing_permissions.allow_matchmaking = true;
+        cur.sharing_permissions.allow_agent_conversations = true;
+        cur.sharing_permissions.allow_virtual_world = true;
+      }
+      if (socialStarter && approvedTotal === 0) cur.source_provider = 'social_account';
+      const res = await apiPost('/api/profile/import', { profile: cur, draft_id: draftId });
+      if (state.bootstrap.active_user_id !== userId) return;
+      if (draftId) state.myAiStep = 'start';
+      state.myAiDraft = draftId ? null : {
         profile: res.profile,
         warnings: res.warnings || [],
         approvedFields: savedApprovedMap,
@@ -713,16 +943,12 @@ function bindEvents() {
     await runMcpProbe(state.mcpLocalProvider || 'claude');
   });
 
-  // Discover handlers (Toggleable Sidebar + Swipe Deck + AI Chats + Hooman Chats + Matched)
-  document.getElementById('btn-toggle-discover-sidebar')?.addEventListener('click', () => {
-    state.discoverSidebarOpen = !state.discoverSidebarOpen;
-    render();
-  });
-
+  // Discover sections
   document.querySelectorAll('[data-discover-tab]').forEach((el) => {
     el.addEventListener('click', () => {
       state.discoverTab = el.dataset.discoverTab;
       render();
+      document.querySelector('.discover-tab.active')?.focus({ preventScroll: true });
     });
   });
 
@@ -874,7 +1100,7 @@ function bindEvents() {
         if (res.introduction?.mutual_approved) {
           showToast('Mutual approval! Lantern Quay is unlocked!');
         } else {
-          showToast(`Saved choice: ${el.dataset.introDecide}`);
+          showToast('Introduction choice saved.');
         }
       } catch (err) {
         showToast(err.message);
@@ -900,45 +1126,15 @@ function bindEvents() {
     });
   });
 
-  // Lantern Quay landmark marker click-to-pin (for touch & click)
-  document.querySelectorAll('[data-quay-marker]').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const spot = btn.closest('.quay-spot');
-      if (!spot) return;
-      const wasOpen = spot.classList.contains('is-open');
-      document.querySelectorAll('.quay-spot.is-open').forEach((other) => {
-        other.classList.remove('is-open');
-      });
-      if (!wasOpen) spot.classList.add('is-open');
-    });
-  });
-
-  document.getElementById('quay-map-wrap')?.addEventListener('click', (e) => {
-    if (!e.target.closest('.quay-spot')) {
-      document.querySelectorAll('.quay-spot.is-open').forEach((spot) => {
-        spot.classList.remove('is-open');
-      });
-    }
-  });
-
   document.querySelectorAll('[data-invite-send]').forEach((el) => {
-    el.addEventListener('click', async () => {
-      const sid = state.bootstrap?.world_session?.session_id;
-      if (!sid) return;
-      try {
-        const res = await apiPost('/api/world/invite', {
-          session_id: sid,
-          action: 'send',
-          location_id: el.dataset.inviteSend,
-        });
-        state.bootstrap.world_session = res.world_session;
-        render();
-        const inv = res.world_session.extra_state?.pending_invite;
-        showToast(`💌 Invite sent for ${inv?.location_name || el.dataset.inviteSend}!`);
-      } catch (err) {
-        showToast(err.message);
-      }
+    el.addEventListener('click', () => sendGameInvite(el.dataset.inviteSend));
+  });
+
+  document.querySelectorAll('[data-quay-view]').forEach((el) => {
+    el.addEventListener('click', () => {
+      state.quayView = el.dataset.quayView;
+      render();
+      document.querySelector('[data-quay-view]')?.focus();
     });
   });
 
@@ -993,6 +1189,48 @@ function bindEvents() {
       }
     });
   });
+
+  const workshop = document.querySelector('.workshop');
+  if (workshop) {
+    const designForm = workshop.querySelector('#workshop-design');
+    const behaviorForm = workshop.querySelector('#workshop-behavior');
+    const updatePreview = () => {
+      if (!designForm) return;
+      const fields = new FormData(designForm);
+      workshop.querySelector('#workshop-preview-name').textContent = fields.get('name').trim() || 'Your mini app';
+      workshop.querySelector('.workshop-phone').dataset.workshopTheme = fields.get('theme');
+    };
+    updatePreview();
+    designForm?.addEventListener('input', updatePreview);
+
+    const submitWorkshop = async (action, button, fields = {}) => {
+      const { visit, actor, workshopVersion } = workshop.dataset;
+      button.disabled = true;
+      try {
+        const res = await apiPost('/api/world/minigame', {
+          session_id: visit, game_id: 'workshop', action, version: Number(workshopVersion), ...fields,
+        });
+        if (state.bootstrap.active_user_id !== actor || state.bootstrap.world_session?.session_id !== visit) return;
+        state.bootstrap.world_session = res.world_session;
+        render();
+        document.querySelector(`[data-workshop-action="${action}"]:enabled`)?.focus({ preventScroll: true });
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        button.disabled = false;
+      }
+    };
+
+    for (const [form, action] of [[designForm, 'save_design'], [behaviorForm, 'save_behavior']]) {
+      form?.addEventListener('submit', (event) => {
+        event.preventDefault();
+        submitWorkshop(action, form.querySelector('button[type="submit"]'), Object.fromEntries(new FormData(form)));
+      });
+    }
+    workshop.querySelectorAll('[data-workshop-action]').forEach((button) => {
+      button.addEventListener('click', () => submitWorkshop(button.dataset.workshopAction, button));
+    });
+  }
 
   document.getElementById('btn-springs-float')?.addEventListener('click', async (e) => {
     const sid = state.bootstrap?.world_session?.session_id;
@@ -1137,17 +1375,20 @@ function bindEvents() {
   });
 
   // Heart-to-Heart handlers
-  document.querySelectorAll('[data-hth-question]').forEach((el) => {
-    el.addEventListener('click', async () => {
-      const sid = state.bootstrap.world_session.session_id;
-      const res = await apiPost('/api/world/heart-to-heart', {
-        session_id: sid,
-        action: 'initiate',
-        question: el.dataset.hthQuestion,
-      });
+  async function submitCheckIn(action, fields = {}, input = null) {
+    const sid = state.bootstrap.world_session.session_id;
+    try {
+      const res = await apiPost('/api/world/heart-to-heart', { session_id: sid, action, ...fields });
+      if (input) input.value = '';
       state.bootstrap.world_session = res.world_session;
       render();
-    });
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  document.querySelectorAll('[data-hth-question]').forEach((el) => {
+    el.addEventListener('click', () => submitCheckIn('initiate', { question: el.dataset.hthQuestion }));
   });
 
   document.querySelectorAll('[data-hth-suggest]').forEach((el) => {
@@ -1157,32 +1398,43 @@ function bindEvents() {
     });
   });
 
-  document.getElementById('btn-hth-send')?.addEventListener('click', async () => {
-    const sid = state.bootstrap.world_session.session_id;
-    const text = document.getElementById('hth-reply-input')?.value || '';
+  document.getElementById('btn-hth-send')?.addEventListener('click', () => {
+    const input = document.getElementById('hth-reply-input');
+    submitCheckIn('respond', { text: input.value }, input);
+  });
+
+  document.getElementById('btn-hth-postpone')?.addEventListener('click', () => {
+    submitCheckIn('postpone');
+  });
+
+  document.getElementById('btn-hth-decline')?.addEventListener('click', () => {
+    submitCheckIn('decline');
+  });
+
+  async function saveLakesideContact(choice, button) {
+    const session = state.bootstrap.world_session;
+    const note = document.getElementById('hth-contact-input').value;
+    button.disabled = true;
     try {
-      const res = await apiPost('/api/world/heart-to-heart', {
-        session_id: sid,
-        action: 'respond',
-        text,
+      const response = await apiPost('/api/world/consent', {
+        session_id: session.session_id, choice, contact_note: note,
       });
-      state.bootstrap.world_session = res.world_session;
+      state.bootstrap.world_session = response.world_session;
       render();
+      if (choice === 'continue_playing') showToast('Your contacts are private.');
     } catch (err) {
       showToast(err.message);
+    } finally {
+      button.disabled = false;
     }
-  });
+  }
 
-  document.getElementById('btn-hth-postpone')?.addEventListener('click', async () => {
-    const sid = state.bootstrap.world_session.session_id;
-    await apiPost('/api/world/heart-to-heart', { session_id: sid, action: 'postpone' });
-    showToast("No rush at all—you can answer whenever you're ready.");
+  document.getElementById('hth-contact-form')?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    saveLakesideContact('request_contact_exchange', event.submitter || event.currentTarget.querySelector('button[type="submit"]'));
   });
-
-  document.getElementById('btn-hth-decline')?.addEventListener('click', async () => {
-    const sid = state.bootstrap.world_session.session_id;
-    await apiPost('/api/world/heart-to-heart', { session_id: sid, action: 'decline' });
-    navigate('connections');
+  document.getElementById('btn-hth-contact-private')?.addEventListener('click', (event) => {
+    saveLakesideContact('continue_playing', event.currentTarget);
   });
 
   // Connections & safety handlers
@@ -1199,18 +1451,23 @@ function bindEvents() {
   document.querySelectorAll('[data-consent-choice]').forEach((el) => {
     el.addEventListener('click', async () => {
       const sid = state.bootstrap.world_session.session_id;
-      const note = document.getElementById('contact-card-input')?.value || '';
+      const noteInput = document.getElementById('contact-card-input');
+      const note = noteInput?.value || '';
       const choice = el.dataset.consentChoice;
       const wasUnlocked = Boolean(
         state.bootstrap.world_session?.connection_consent?.messaging_unlocked
       );
       try {
+        el.disabled = true;
         const res = await apiPost('/api/world/consent', {
           session_id: sid,
           choice,
           contact_note: note,
         });
         state.bootstrap.world_session = res.world_session;
+        if (choice === 'request_contact_exchange' && noteInput?.value === note) {
+          noteInput.defaultValue = note;
+        }
         const nowUnlocked = Boolean(res.world_session?.connection_consent?.messaging_unlocked);
         if (
           nowUnlocked &&
@@ -1228,6 +1485,8 @@ function bindEvents() {
         }
       } catch (err) {
         showToast(err.message);
+      } finally {
+        el.disabled = false;
       }
     });
   });
@@ -1485,7 +1744,7 @@ async function launchBackgroundAiChat(partnerId) {
     totalTurns: total,
     speakingId: activeId,
   };
-  showToast('💘 Wingmate AI started chatting behind the scenes! Keep browsing or check AI Chats.');
+  showToast('Your Wingmate is starting the icebreaker.');
   render();
 
   let convId = '';
@@ -1521,9 +1780,9 @@ async function launchBackgroundAiChat(partnerId) {
       if (lastRes.completed) break;
     }
     showToast(
-      lastRes?.mode === 'gemini'
-        ? '✨ A Wingmate AI chat finished! Open Wingmate AI Chats to review.'
-        : '✨ A Wingmate AI chat finished (Simulated Fallback).'
+      lastRes?.mode && lastRes.mode !== 'simulated_fallback'
+        ? 'Your icebreaker is ready to review.'
+        : 'Your simulated icebreaker is ready to review.'
     );
   } catch (err) {
     showToast(err.message);
@@ -1676,7 +1935,14 @@ async function runMcpProbe(provider) {
 }
 
 async function init() {
+  const signIn = new URLSearchParams(location.search).get('social');
+  if (location.pathname === '/' && ['connected', 'linked', 'link-failed', 'link-cancelled'].includes(signIn)) {
+    if (signIn !== 'connected') state.route = 'profile';
+    history.replaceState(null, '', '/');
+  }
   await refreshBootstrap();
+  if (signIn === 'link-failed') showToast('Couldn’t link that provider. Choose the account with your Wingmate email.');
+  if (signIn === 'link-cancelled') showToast('Account linking cancelled.');
   pollTimer = setInterval(() => {
     if (!state.bootstrap?.authenticated) return;
     const activeEl = document.activeElement?.tagName;
@@ -1685,7 +1951,7 @@ async function init() {
       if (Object.keys(state.runningChats).length > 0) return;
       if (state.route === 'discover' && state.discoverTab === 'browse') return;
       if (state.bootstrap?.world_session?.bowling_state?.phase === 'rolling') return;
-      if (state.route === 'world' && document.querySelector('.quay-spot:hover, .quay-spot.is-open')) return;
+      if (state.route === 'world' && document.querySelector('.quay-spot:hover, .quay-spot:focus, .quay-activity:focus-within')) return;
       refreshBootstrap(true);
     }
   }, 4000);

@@ -2,6 +2,8 @@ import { escapeHtml, state } from '../state.js';
 
 const AVATAR_CHOICES = ['🦊', '🦦', '🐼', '🐨', '🐰', '🦋'];
 
+const CHATGPT_DRAFT_PROMPT = 'Draft a short Wingmate profile from what I’ve chosen to share with you. Include interests, values, and activities I enjoy. Leave anything uncertain blank and omit quotes, private details, and contact info. Show me the draft first. Use Wingmate’s save_profile_draft tool only if I approve sending it.';
+
 export const PROFILE_REVIEW_FIELDS = [
   {
     key: 'display_name',
@@ -123,7 +125,20 @@ export function renderMyAi(boot) {
   const selectedProvider = providers.find((p) => p.id === state.myAiProvider) || null;
 
   let mainContent = '';
-  if (step === 'start') {
+  if (step === 'mcp_review' && state.myAiDraft?.draftId) {
+    const { profile, approvedFields, warnings } = state.myAiDraft;
+    const filled = PROFILE_REVIEW_FIELDS.filter(({ key }) => Boolean(profile[key]?.length));
+    mainContent = `
+      <section class="card myai-step-card">
+        <h1>Review imported draft</h1>
+        <p>Fields from ChatGPT start unchecked. Other fields keep your existing settings.</p>
+        ${warnings.length ? `<p class="myai-warning-box">${warnings.map(escapeHtml).join(' ')}</p>` : ''}
+        ${renderFieldApprovalForm(profile, approvedFields, filled.filter(({ key }) => approvedFields[key]).length, filled.length, false, 'mcp')}
+        <button type="button" class="btn btn-sm btn-outline" id="btn-exit-mcp-review">Back to My AI</button>
+        <button type="button" class="btn btn-sm btn-outline" id="btn-discard-mcp-draft">Discard draft</button>
+      </section>
+    `;
+  } else if (step === 'start') {
     mainContent = renderStartStep(boot, providers);
   } else if (step === 'choose_ai' || !selectedProvider) {
     mainContent = renderChooseAiStep(boot, providers);
@@ -137,6 +152,15 @@ export function renderMyAi(boot) {
 
   return `
     <div class="myai-shell">
+      ${step !== 'mcp_review' && (boot.profile_draft || step === 'start' || step === 'connect') ? `
+        <section class="card myai-step-card">
+          <h2>Draft from ChatGPT</h2>
+          <p>${boot.profile_draft ? 'A private draft is ready to review.' : 'Sent a draft from ChatGPT? Check here to open it.'}</p>
+          <button class="btn ${boot.profile_draft ? 'btn-primary' : 'btn-outline'}" type="button" id="btn-review-mcp-draft">
+            ${boot.profile_draft ? 'Review imported draft' : 'Check for a draft'}
+          </button>
+        </section>
+      ` : ''}
       ${mainContent}
       ${renderPrivacyPromiseBanner()}
       ${renderAdvancedSection(boot, providers)}
@@ -490,12 +514,12 @@ function buildApprovedMapFromSaved(profile) {
   return map;
 }
 
-function renderFieldApprovalForm(p, approvedMap, approvedCount, filledCount, isFreshImport) {
+function renderFieldApprovalForm(p, approvedMap, approvedCount, filledCount, isFreshImport, source = 'paste') {
   return `
     <form id="friendly-profile-form" class="myai-review-form">
       <div class="myai-review-head">
         <div>
-          <h3>3. Edit &amp; approve each field before it’s shared</h3>
+          <h3>${source === 'paste' ? '3. ' : ''}Edit &amp; approve each field before it’s shared</h3>
           <p class="muted" style="margin-bottom:0;font-size:0.9rem;">
             ${
               isFreshImport
@@ -623,7 +647,9 @@ function renderDirectConnectStep(boot, provider) {
           </div>
           <h1>Connect ${escapeHtml(provider.name)} directly</h1>
           <p class="muted" style="margin-bottom:0;">
-            Link ${escapeHtml(provider.name)} to Wingmate so you can use Wingmate actions right inside ${escapeHtml(provider.name)}.
+            ${provider.id === 'chatgpt'
+              ? 'Connect Wingmate in ChatGPT to send a private profile draft for review.'
+              : `Link ${escapeHtml(provider.name)} to use Wingmate actions in your assistant.`}
           </p>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -635,6 +661,15 @@ function renderDirectConnectStep(boot, provider) {
           </button>
         </div>
       </div>
+
+      ${provider.id === 'chatgpt' && (verifiedConn || env.direct_connect_ready) ? `
+        <div class="myai-connected-box">
+          <h3>Draft in ChatGPT</h3>
+          <p>After connecting, use this prompt in your ChatGPT conversation. Review the draft there and tell ChatGPT to send it only when it looks right.</p>
+          <blockquote class="myai-prompt-quote" id="chatgpt-draft-prompt">${escapeHtml(CHATGPT_DRAFT_PROMPT)}</blockquote>
+          <button class="btn btn-sm btn-outline" type="button" id="btn-copy-chatgpt-draft-prompt">Copy draft prompt</button>
+        </div>
+      ` : ''}
 
       ${
         verifiedConn

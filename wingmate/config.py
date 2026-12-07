@@ -50,10 +50,37 @@ class Settings:
     adventure_threshold: int
     demo_adventure_threshold: int
     rate_limit_per_minute: int
+    openai_api_key: str = ""
+    openai_model: str = "gpt-4.1-mini"
+    ai_provider: str = "auto"
+    public_base_url: str = ""
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    chatgpt_client_id: str = ""
+    chatgpt_client_secret: str = ""
 
     @property
     def gemini_enabled(self) -> bool:
         return bool(self.gemini_api_key.strip())
+
+    @property
+    def active_ai_provider(self) -> str:
+        if self.ai_provider == "simulated":
+            return "simulated_fallback"
+        if self.ai_provider in ("auto", "openai") and self.openai_api_key.strip():
+            return "openai"
+        if self.ai_provider in ("auto", "gemini") and self.gemini_enabled:
+            return "gemini"
+        return "simulated_fallback"
+
+    def ai_status(self) -> dict[str, str | bool]:
+        provider = self.active_ai_provider
+        models = {"openai": self.openai_model, "gemini": self.gemini_model}
+        return {
+            "ai_provider": provider,
+            "ai_model": models.get(provider, ""),
+            "ai_configured": provider in models,
+        }
 
 
 def _int_env(name: str, default: int, minimum: int = 1, maximum: int = 10000) -> int:
@@ -73,6 +100,9 @@ def load_settings() -> Settings:
     db_raw = os.environ.get("WINGMATE_DB_PATH", "").strip()
     db_path = Path(db_raw) if db_raw else BASE_DIR / "data" / "wingmate.db"
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    ai_provider = os.environ.get("WINGMATE_AI_PROVIDER", "auto").strip().lower()
+    if ai_provider not in ("auto", "openai", "gemini", "simulated"):
+        raise ValueError("WINGMATE_AI_PROVIDER must be auto, openai, gemini, or simulated.")
     return Settings(
         host=os.environ.get("HOST", "0.0.0.0"),
         port=_int_env("PORT", 8080, 1, 65535),
@@ -84,4 +114,12 @@ def load_settings() -> Settings:
         adventure_threshold=_int_env("ADVENTURE_THRESHOLD", 5, 1, 20),
         demo_adventure_threshold=_int_env("DEMO_ADVENTURE_THRESHOLD", 2, 1, 10),
         rate_limit_per_minute=_int_env("RATE_LIMIT_PER_MINUTE", 180, 20, 2000),
+        openai_api_key=os.environ.get("OPENAI_API_KEY", "").strip(),
+        openai_model=os.environ.get("OPENAI_MODEL", "").strip() or "gpt-4.1-mini",
+        ai_provider=ai_provider,
+        public_base_url=os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/"),
+        google_client_id=os.environ.get("GOOGLE_CLIENT_ID", "").strip(),
+        google_client_secret=os.environ.get("GOOGLE_CLIENT_SECRET", "").strip(),
+        chatgpt_client_id=os.environ.get("CHATGPT_CLIENT_ID", "").strip(),
+        chatgpt_client_secret=os.environ.get("CHATGPT_CLIENT_SECRET", "").strip(),
     )

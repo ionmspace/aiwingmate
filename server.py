@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import calendar
 import json
+import math
 import mimetypes
 import os
 import threading
 import time
 from collections import defaultdict, deque
 from http import HTTPStatus
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from wingmate.app_workshop import WORKSHOP_CATALOG
 from wingmate.config import BASE_DIR, Settings, load_settings
 from wingmate.db import WingmateDB
 from wingmate.game_engine import (
@@ -22,7 +26,7 @@ from wingmate.game_engine import (
     handle_connection_consent,
     handle_heart_to_heart_action,
 )
-from wingmate.gemini_orchestrator import GeminiOrchestrator
+from wingmate.gemini_orchestrator import WingmateOrchestrator
 from wingmate.mcp_gateway import MCP_TOOL_DEFINITIONS, MCPGateway
 from wingmate.mini_games import (
     handle_game_invite,
@@ -54,6 +58,7 @@ from wingmate.seed_data import (
     LANTERN_QUAY_LOCATIONS,
     PORTABLE_PROFILE_PROMPT,
 )
+from wingmate.social_auth import SocialSignIn
 
 
 class RateLimiter:
@@ -83,10 +88,33 @@ class WingmateApp:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or load_settings()
         self.db = WingmateDB(self.settings.db_path)
-        self.orchestrator = GeminiOrchestrator(self.settings)
+        self.orchestrator = WingmateOrchestrator(self.settings)
         self.mcp = MCPGateway(self.db, self.orchestrator, self.settings)
         self.limiter = RateLimiter(self.settings.rate_limit_per_minute)
+        self.quay_limiter = RateLimiter(240)
         self.static_dir = BASE_DIR / "static"
+        self.social = SocialSignIn(self.settings)
+        self._quay_positions: dict[tuple[str, str], tuple[float, dict[str, float]]] = {}
+        self._quay_lock = threading.Lock()
+
+    def update_quay_position(
+        self, session_id: str, user_id: str, partner_id: str,
+        x: float, z: float, heading: float, side: int,
+    ) -> dict[str, Any]:
+        now = time.monotonic()
+        with self._quay_lock:
+            self._quay_positions = {
+                key: position for key, position in self._quay_positions.items()
+                if now - position[0] < 5
+            }
+            entry = self._quay_positions.get((session_id, partner_id))
+            partner = entry[1] if entry else None
+            # The first player to opt in follows. The other keeps their own controls.
+            if partner is None or partner["side"]:
+                side = 0
+            pose = {"x": x, "z": z, "heading": heading, "side": side}
+            self._quay_positions[session_id, user_id] = (now, pose)
+        return {"partner": partner, "side": side}
 
 
 def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
@@ -97,14 +125,18 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
             # Keep server output concise
             pass
 
-        def _send_json(self, status: int, payload: Any, extra_headers: dict[str, str] | None = None) -> None:
+        def _send_json(
+            self, status: int, payload: Any,
+            extra_headers: dict[str, str] | list[tuple[str, str]] | None = None,
+        ) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
-            for k, v in (extra_headers or {}).items():
+            headers = extra_headers.items() if isinstance(extra_headers, dict) else extra_headers or ()
+            for k, v in headers:
                 self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
@@ -118,14 +150,45 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(body)
 
-        def _send_redirect(self, location: str) -> None:
+        def _send_redirect(self, location: str, cookies: tuple[str, ...] = ()) -> None:
             self.send_response(302)
             self.send_header("Location", location)
             self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            for cookie in cookies:
+                self.send_header("Set-Cookie", cookie)
             self.end_headers()
 
+        def _cookie(self, name: str) -> str:
+            try:
+                cookies = SimpleCookie(self.headers.get("Cookie", ""))
+                return cookies[name].value if name in cookies else ""
+            except CookieError:
+                return ""
+
+        def _make_cookie(self, name: str, value: str, max_age: int, path: str = "/") -> str:
+            cookies = SimpleCookie()
+            cookies[name] = value
+            item = cookies[name]
+            item["httponly"] = True
+            item["samesite"] = "Lax"
+            item["path"] = path
+            item["max-age"] = max_age
+            if app.social.secure:
+                item["secure"] = True
+            return item.OutputString()
+
+        def _issue_social_session(self, user: dict[str, Any]) -> str:
+            app.db.delete_session(self._cookie("wingmate_session"))
+            session = app.db.create_session(
+                user_id=user["user_id"], provider="web_auth", client_name="Wingmate Web",
+                auth_method="web_auth",
+            )
+            return self._make_cookie("wingmate_session", session["token"], 604800)
+
         def _public_origin(self) -> str:
-            override = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
+            override = app.settings.public_base_url or os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
             if override:
                 return override
             proto = (
@@ -237,11 +300,30 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                 return auth[7:].strip()
             return ""
 
+        def _cookie_session(self) -> dict[str, Any] | None:
+            cookie = self._cookie("wingmate_session")
+            session = app.db.get_session_by_token(cookie) if cookie else None
+            if not session or session["auth_method"] != "web_auth":
+                return None
+            created = time.strptime(session["created_at"], "%Y-%m-%dT%H:%M:%SZ")
+            if time.time() - calendar.timegm(created) >= 604800:
+                return None
+            return session
+
         def _authenticated_session(self) -> dict[str, Any] | None:
             token = self._bearer_token()
-            if not token:
-                return None
-            return app.db.get_session_by_token(token)
+            return app.db.get_session_by_token(token) if token else self._cookie_session()
+
+        def _web_session(self) -> dict[str, Any] | None:
+            session = self._authenticated_session()
+            return session if session and session["auth_method"] in ("web_auth", "web_demo") else None
+
+        def _signed_in_cookie_name(self) -> str:
+            if not self._cookie("wingmate_session"):
+                return ""
+            session = self._web_session()
+            user = app.db.get_user_by_id(session["user_id"]) if session else None
+            return user["display_name"] if user else ""
 
         def _active_user_id(self) -> str:
             sess = self._authenticated_session()
@@ -250,15 +332,11 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
             demo_user = self.headers.get("X-Wingmate-User", "").strip()
             if demo_user in ("user_a", "user_b"):
                 return demo_user
-            if demo_user:
-                prof = app.db.get_profile(demo_user)
-                if prof:
-                    return demo_user
             return "user_a"
 
-        def _check_rate_limit(self) -> bool:
+        def _check_rate_limit(self, limiter: RateLimiter | None = None) -> bool:
             ip = self.client_address[0] if self.client_address else "local"
-            if not app.limiter.allow(ip):
+            if not (limiter or app.limiter).allow(ip):
                 self._send_json(
                     HTTPStatus.TOO_MANY_REQUESTS,
                     {"error": "Rate limit exceeded. Please pause briefly."},
@@ -271,6 +349,56 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                 return
             parsed = urlparse(self.path)
             path = parsed.path
+            if path.startswith("/api/auth/social/"):
+                prefix, provider, action = path.rsplit("/", 2)
+                if prefix != "/api/auth/social":
+                    self._send_json(404, {"error": "Unknown sign-in route."})
+                    return
+                params = parse_qs(parsed.query)
+                short_path = "/api/auth/social"
+                attempt = None
+                try:
+                    if action == "start":
+                        authorization_url, browser_key = app.social.begin(provider)
+                        self._send_redirect(authorization_url, (
+                            self._make_cookie("wingmate_pending", "", 0, "/api"),
+                            self._make_cookie("wingmate_oidc", browser_key, app.social.attempt_lifetime, short_path),
+                        ))
+                        return
+                    if action != "callback":
+                        self._send_json(404, {"error": "Unknown sign-in route."})
+                        return
+                    attempt = app.social.take_attempt(
+                        provider, self._cookie("wingmate_oidc"), params.get("state", [""])[0]
+                    )
+                    remove_attempt = self._make_cookie("wingmate_oidc", "", 0, short_path)
+                    if "error" in params:
+                        location = "/?social=link-cancelled" if attempt.link_user_id else "/sign-in?social=cancelled"
+                        self._send_redirect(location, (remove_attempt,))
+                        return
+                    identity = app.social.exchange(attempt, params.get("code", [""])[0])
+                    user = (
+                        app.db.link_social_user(identity, attempt.link_user_id)
+                        if attempt.link_user_id else app.db.get_social_user(identity)
+                    )
+                    if user:
+                        self._send_redirect("/?social=linked" if attempt.link_user_id else "/?social=connected", (
+                            remove_attempt,
+                            self._make_cookie("wingmate_pending", "", 0, "/api"),
+                            self._issue_social_session(user),
+                        ))
+                    elif app.db.email_in_use(identity.email):
+                        self._send_redirect("/sign-in?social=link-needed", (remove_attempt,))
+                    else:
+                        key = app.social.prepare_new_account(identity)
+                        self._send_redirect("/sign-in", (
+                            remove_attempt, self._make_cookie("wingmate_pending", key, app.social.attempt_lifetime, "/api"),
+                        ))
+                except (PermissionError, ValueError):
+                    location = "/?social=link-failed" if attempt and attempt.link_user_id else "/sign-in?social=failed"
+                    cookies = (self._make_cookie("wingmate_oidc", "", 0, short_path),) if attempt else ()
+                    self._send_redirect(location, cookies)
+                return
 
             if path == "/api/health":
                 self._send_json(
@@ -279,6 +407,7 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                         "status": "ok",
                         "gemini_configured": app.settings.gemini_enabled,
                         "gemini_model": app.settings.gemini_model,
+                        **app.settings.ai_status(),
                         "demo_threshold": app.settings.demo_adventure_threshold,
                         "standard_threshold": app.settings.adventure_threshold,
                     },
@@ -300,6 +429,7 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/bootstrap":
                 sess = self._authenticated_session()
+                signed_in_for_visit = sess and sess["auth_method"] in ("web_auth", "web_demo")
                 user_id = self._active_user_id()
                 auth_user = app.db.get_user_by_id(sess["user_id"]) if sess else None
                 profile = app.db.get_profile(user_id, include_revoked=True)
@@ -309,8 +439,8 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                 conv = convs[0] if convs else None
                 if conv and intro and intro["conv_id"] != conv["conv_id"]:
                     intro = None
-                world = app.db.get_active_world_for_user(user_id)
-                all_worlds = app.db.list_world_sessions_for_user(user_id)
+                world = app.db.get_active_world_for_user(user_id) if signed_in_for_visit else None
+                all_worlds = app.db.list_world_sessions_for_user(user_id) if signed_in_for_visit else []
                 threshold = app.settings.demo_adventure_threshold
                 world_view = (
                     app.db.redact_world_for_viewer(world, user_id, threshold)
@@ -322,15 +452,26 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                     for w in all_worlds
                 ]
                 candidates = app.db.list_candidates(user_id)
+                private_draft = app.db.get_profile_draft(user_id) if signed_in_for_visit else None
+                pending_sign_in = app.social.pending_account(self._cookie("wingmate_pending"))
                 self._send_json(
                     200,
                     {
                         "authenticated": bool(auth_user),
+                        "social_login": {
+                            "providers": [
+                                {"id": provider.key, "label": provider.name}
+                                for provider in app.social.providers.values()
+                            ],
+                            "linked": app.db.get_social_providers(user_id) if signed_in_for_visit else [],
+                            "pending": pending_sign_in.provider if pending_sign_in else "",
+                        },
                         "auth_user": auth_user,
                         "db_stats": app.db.get_db_stats(),
                         "active_user_id": user_id,
                         "gemini_configured": app.settings.gemini_enabled,
                         "gemini_model": app.settings.gemini_model,
+                        **app.settings.ai_status(),
                         "adventure_threshold": threshold,
                         "standard_threshold": app.settings.adventure_threshold,
                         "max_agent_turns": app.settings.max_agent_turns,
@@ -342,6 +483,10 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                         "portable_prompt": PORTABLE_PROFILE_PROMPT,
                         "demo_profiles": DEMO_USERS,
                         "profile": profile,
+                        "profile_draft": (
+                            {key: private_draft[key] for key in ("draft_id", "received_at")}
+                            if private_draft else None
+                        ),
                         "approved_preview": extract_approved_profile(profile)
                         if profile
                         else None,
@@ -353,10 +498,22 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                         "world_session": world_view,
                         "world_sessions": world_views,
                         "locations": LANTERN_QUAY_LOCATIONS,
+                        "workshop_catalog": WORKSHOP_CATALOG,
                         "cinema_movies": CINEMA_MOVIES,
                         "heart_to_heart_suggestions": HEART_TO_HEART_SUGGESTIONS,
                         "heart_to_heart_questions": HEART_TO_HEART_QUESTIONS,
                     },
+                )
+                return
+
+            if path == "/api/profile/draft":
+                web_session = self._web_session()
+                if not web_session:
+                    self._send_json(401, {"error": "Sign in to review your private draft."})
+                    return
+                self._send_json(
+                    200, {"draft": app.db.get_profile_draft(web_session["user_id"])},
+                    extra_headers={"Cache-Control": "no-store"},
                 )
                 return
 
@@ -419,12 +576,13 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                         code_challenge_method=code_challenge_method,
                         scope=scope,
                         resource=resource,
+                        signed_in_name=self._signed_in_cookie_name(),
                     ),
                 )
                 return
 
             if path == "/mcp":
-                sess = self._authenticated_session()
+                sess = app.db.get_session_by_token(self._bearer_token())
                 if not sess:
                     self._send_mcp_unauthorized()
                     return
@@ -446,10 +604,13 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
             self._serve_static(path)
 
         def do_POST(self) -> None:
-            if not self._check_rate_limit():
-                return
             parsed = urlparse(self.path)
             path = parsed.path
+            if not self._check_rate_limit(app.quay_limiter if path == "/api/world/presence" else None):
+                return
+            if self._cookie_session() and self.headers.get("Origin") != app.social.origin:
+                self._send_json(403, {"error": "This request must come from the Wingmate website."})
+                return
 
             if path == "/oauth/register":
                 try:
@@ -502,7 +663,14 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                     return
 
                 try:
-                    if decision == "demo_approve":
+                    if decision == "approve_signed_in":
+                        if self._bearer_token() or not self._cookie("wingmate_session"):
+                            raise PermissionError("Sign in to Wingmate first.")
+                        signed_in = self._web_session()
+                        user = app.db.get_user_by_id(signed_in["user_id"]) if signed_in else None
+                        if not user:
+                            raise PermissionError("Sign in to Wingmate first.")
+                    elif decision == "demo_approve":
                         demo_id = str(form.get("demo_user_id", "user_a")).strip()
                         user = app.db.get_user_by_id(demo_id)
                         if not user or not user.get("is_demo"):
@@ -525,6 +693,7 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                             scope=scope,
                             resource=resource,
                             error_message=str(exc),
+                            signed_in_name=self._signed_in_cookie_name(),
                         ),
                     )
                     return
@@ -609,7 +778,7 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/mcp":
-                sess = self._authenticated_session()
+                sess = app.db.get_session_by_token(self._bearer_token())
                 if not sess:
                     self._send_mcp_unauthorized()
                     return
@@ -629,9 +798,50 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                 self._send_json(200, resp, extra_headers=cors)
                 return
 
-            user_id = self._active_user_id()
+            if path.startswith("/api/world/"):
+                visit_auth = self._web_session()
+                if not visit_auth:
+                    self._send_json(401, {"error": "Sign in to join the shared visit."})
+                    return
+                user_id = visit_auth["user_id"]
+            else:
+                user_id = self._active_user_id()
 
             try:
+                if path == "/api/auth/social/complete":
+                    if not app.social.origin or self.headers.get("Origin") != app.social.origin:
+                        raise PermissionError("Complete sign-in from the Wingmate website.")
+                    name = str(body.get("display_name", "")).strip()
+                    if not name or body.get("age_confirmed") is not True:
+                        raise ValueError("Choose a display name and confirm you’re 18 or older.")
+                    identity = app.social.pending_account(self._cookie("wingmate_pending"), consume=True)
+                    if not identity:
+                        raise PermissionError("Your sign-in has expired. Please start again.")
+                    user = app.db.register_social_user(identity, name, True)
+                    session_cookie = self._issue_social_session(user)
+                    self._send_json(200, {"user": user}, extra_headers=[
+                        ("Set-Cookie", self._make_cookie("wingmate_pending", "", 0, "/api")),
+                        ("Set-Cookie", session_cookie),
+                    ])
+                    return
+
+                if path == "/api/auth/social/link":
+                    current = self._web_session()
+                    user = app.db.get_user_by_id(current["user_id"]) if current else None
+                    if not user or user["is_demo"]:
+                        raise PermissionError("Sign in to your Wingmate account before linking.")
+                    authorization_url, browser_key = app.social.begin(
+                        str(body.get("provider", "")), link_user_id=user["user_id"],
+                    )
+                    self._send_json(
+                        200, {"url": authorization_url}, extra_headers={
+                            "Set-Cookie": self._make_cookie(
+                                "wingmate_oidc", browser_key, app.social.attempt_lifetime, "/api/auth/social"
+                            )
+                        },
+                    )
+                    return
+
                 if path == "/api/mcp/token":
                     provider = str(body.get("provider", "claude")).strip().lower()
                     if provider not in ("chatgpt", "gemini", "claude", "other"):
@@ -842,7 +1052,11 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                 if path == "/api/auth/logout":
                     token = self._bearer_token()
                     app.db.delete_session(token)
-                    self._send_json(200, {"logged_out": True})
+                    app.db.delete_session(self._cookie("wingmate_session"))
+                    self._send_json(
+                        200, {"logged_out": True},
+                        extra_headers={"Set-Cookie": self._make_cookie("wingmate_session", "", 0)},
+                    )
                     return
 
                 if path == "/api/profile/parse":
@@ -882,6 +1096,12 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                     return
 
                 if path == "/api/profile/import":
+                    draft_id = body.get("draft_id", "")
+                    if not isinstance(draft_id, str):
+                        raise ValueError("Invalid draft ID.")
+                    if draft_id and not self._web_session():
+                        self._send_json(401, {"error": "Sign in to approve your draft."})
+                        return
                     raw_profile = body.get("profile")
                     if isinstance(raw_profile, str):
                         raw_profile = json.loads(raw_profile)
@@ -889,7 +1109,7 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                     normalized, warnings = validate_and_normalize_profile(
                         raw_profile, user_id=user_id, existing=existing
                     )
-                    saved = app.db.save_profile(normalized)
+                    saved = app.db.save_profile(normalized, draft_id=draft_id)
                     self._send_json(
                         200,
                         {
@@ -898,6 +1118,18 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                             "warnings": warnings,
                         },
                     )
+                    return
+
+                if path == "/api/profile/draft/discard":
+                    web_session = self._web_session()
+                    if not web_session:
+                        self._send_json(401, {"error": "Sign in to discard your draft."})
+                        return
+                    draft_id = str(body.get("draft_id", ""))
+                    if not app.db.discard_profile_draft(web_session["user_id"], draft_id):
+                        self._send_json(409, {"error": "This draft has changed. Check for the latest draft."})
+                        return
+                    self._send_json(200, {"discarded": True})
                     return
 
                 if path == "/api/profile/revoke":
@@ -1092,7 +1324,7 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                     updated = app.db.set_introduction_approval(intro_id, actor, decision)
                     world = (
                         app.db.get_active_world_for_user(user_id)
-                        if updated.get("mutual_approved")
+                        if updated.get("mutual_approved") and self._web_session()
                         else None
                     )
                     world_view = (
@@ -1104,6 +1336,41 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                     )
                     self._send_json(
                         200, {"introduction": updated, "world_session": world_view}
+                    )
+                    return
+
+                if path == "/api/world/presence":
+                    actor = user_id
+                    session_id = str(body.get("session_id", ""))
+                    world = app.db.get_world_session(session_id)
+                    if (
+                        not world
+                        or world["status"] != "active"
+                        or actor not in (world["user_a_id"], world["user_b_id"])
+                    ):
+                        raise PermissionError("This visit is unavailable.")
+                    if world["location"] != "quay":
+                        self._send_json(409, {"error": "This visit has moved away from the quay."})
+                        return
+                    x, z = body.get("x"), body.get("z")
+                    if (
+                        type(x) not in (int, float)
+                        or type(z) not in (int, float)
+                        or not (-19 <= x <= 19 and -4.6 <= z <= 4.6)
+                        or not (math.isfinite(x) and math.isfinite(z))
+                    ):
+                        raise ValueError("Position is outside the quay.")
+                    heading, side = body.get("heading", 0), body.get("side", 0)
+                    if (
+                        type(heading) not in (int, float)
+                        or not -math.pi <= heading <= math.pi
+                        or type(side) is not int
+                        or side not in (-1, 0, 1)
+                    ):
+                        raise ValueError("Invalid walking direction.")
+                    partner = world["user_b_id"] if actor == world["user_a_id"] else world["user_a_id"]
+                    self._send_json(
+                        200, app.update_quay_position(session_id, actor, partner, x, z, heading, side)
                     )
                     return
 
@@ -1135,14 +1402,12 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                     game_id = str(body.get("game_id", "")).strip()
                     action = str(body.get("action", "")).strip()
                     actor = str(body.get("actor_user_id", user_id)).strip() or user_id
-                    session = app.db.get_world_session(session_id)
-                    if not session or user_id not in (
-                        session["user_a_id"],
-                        session["user_b_id"],
-                    ):
-                        raise PermissionError("Session not accessible.")
-                    updated = handle_minigame_action(session, actor, game_id, action, body)
-                    saved = app.db.update_world_session(updated)
+                    if game_id == "workshop" and actor != user_id:
+                        raise PermissionError("Each builder must contribute from their own account.")
+                    saved = app.db.update_shared_visit(
+                        session_id, user_id,
+                        lambda session: handle_minigame_action(session, actor, game_id, action, body),
+                    )
                     self._send_json(
                         200,
                         {
@@ -1224,21 +1489,14 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                 if path == "/api/world/heart-to-heart":
                     session_id = str(body.get("session_id", "")).strip()
                     action = str(body.get("action", "")).strip()
-                    actor = str(body.get("actor_user_id", user_id)).strip() or user_id
-                    session = app.db.get_world_session(session_id)
-                    if not session or user_id not in (
-                        session["user_a_id"],
-                        session["user_b_id"],
-                    ):
-                        raise PermissionError("Session not accessible.")
-                    updated = handle_heart_to_heart_action(
-                        session,
-                        actor,
-                        action,
-                        body,
-                        app.settings.demo_adventure_threshold,
+                    if body.get("actor_user_id", user_id) != user_id:
+                        raise PermissionError("Each person sends their own reply.")
+                    saved = app.db.update_shared_visit(
+                        session_id, user_id,
+                        lambda session: handle_heart_to_heart_action(
+                            session, user_id, action, body, app.settings.demo_adventure_threshold
+                        ),
                     )
-                    saved = app.db.update_world_session(updated)
                     self._send_json(
                         200,
                         {
@@ -1298,19 +1556,16 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                 if path == "/api/world/consent":
                     session_id = str(body.get("session_id", "")).strip()
                     choice = str(body.get("choice", "")).strip()
-                    actor = str(body.get("actor_user_id", user_id)).strip() or user_id
+                    if body.get("actor_user_id", user_id) != user_id:
+                        raise PermissionError("Each person makes their own choice.")
                     note = str(body.get("contact_note", ""))
                     msg = str(body.get("message_text", ""))
-                    session = app.db.get_world_session(session_id)
-                    if not session or user_id not in (
-                        session["user_a_id"],
-                        session["user_b_id"],
-                    ):
-                        raise PermissionError("Session not accessible.")
-                    updated = handle_connection_consent(
-                        session, actor, choice, contact_note=note, message_text=msg
+                    saved = app.db.update_shared_visit(
+                        session_id, user_id,
+                        lambda session: handle_connection_consent(
+                            session, user_id, choice, contact_note=note, message_text=msg
+                        ),
                     )
-                    saved = app.db.update_world_session(updated)
                     self._send_json(
                         200,
                         {
@@ -1372,7 +1627,7 @@ def main() -> None:
     httpd, app = create_server()
     print(
         f"Wingmate running at http://127.0.0.1:{app.settings.port} "
-        f"(Gemini: {'LIVE' if app.settings.gemini_enabled else 'SIMULATED FALLBACK'})"
+        f"(AI provider: {app.settings.active_ai_provider})"
     )
     try:
         httpd.serve_forever()

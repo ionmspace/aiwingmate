@@ -1,416 +1,433 @@
-/* Environment B: Cosy Lantern Quay, Mini-Games & Heart-to-Heart */
+/* Lantern Quay */
 
 .world-shell {
-  background: linear-gradient(180deg, #FBF2E3 0%, #EEF6F1 100%);
-  border: 1px solid var(--wm-border);
-  border-radius: var(--radius-lg);
-  padding: var(--space-5);
-  box-shadow: var(--shadow-card);
+  --quay-forest: #153d39;
+  --quay-gold: #f2c785;
+  --quay-paper: #fff8ed;
+  color: var(--quay-forest);
+}
+
+.world-header,
+.world-header-actions,
+.adventure-meter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+
+.world-header,
+.adventure-meter {
+  justify-content: space-between;
+  margin-bottom: 16px;
 }
 
 .world-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  margin-bottom: var(--space-4);
+  align-items: flex-end;
+}
+
+.world-header h1,
+.quay-locked h1,
+.quay-directory h2 {
+  margin: 0;
+  color: inherit;
+  font: 400 clamp(2.8rem, 6vw, 5.3rem)/0.95 "Instrument Serif", Georgia, serif;
+}
+
+.world-header p,
+.adventure-meter p {
+  margin: 5px 0 0;
+  color: #526560;
+  font-size: 0.9rem;
+}
+
+.world-header-actions {
+  gap: 8px;
+}
+
+.world-header .btn-primary,
+.quay-invitation .btn-primary,
+.quay-locked .btn-primary {
+  background: #214845;
+  color: #fffaf0;
+}
+
+.world-header .btn-primary:hover,
+.quay-invitation .btn-primary:hover,
+.quay-locked .btn-primary:hover {
+  background: #32625d;
 }
 
 .adventure-meter {
-  background: #FFFFFF;
-  border: 1px solid var(--wm-border);
-  border-radius: var(--radius-md);
   padding: 12px 18px;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  margin-bottom: var(--space-4);
+  border: 1px solid #dfd4c0;
+  border-radius: 14px;
+  background: #f4e9d8;
+  font-size: 0.92rem;
 }
 
 .progress-track {
-  width: 240px;
-  max-width: 100%;
-  height: 12px;
-  border-radius: var(--radius-pill);
-  background: #EDE6DA;
+  flex: 0 1 210px;
+  height: 6px;
+  border-radius: 999px;
+  background: #dbceba;
   overflow: hidden;
 }
 
 .progress-fill {
   height: 100%;
-  background: linear-gradient(90deg, var(--wm-coral), var(--wm-peach), var(--wm-sage));
-  transition: width 0.35s ease;
+  background: #32625d;
 }
 
-/* Illustrated Clarke Quay Inspired Lantern Quay Map */
-.quay-map-wrap {
-  position: relative;
-  border-radius: var(--radius-lg);
-  overflow: visible;
-}
-
-.quay-map-canvas {
-  border-radius: var(--radius-lg);
-  overflow: hidden;
-  border: 2px solid #D9C3A6;
-  background: #28254A;
-  box-shadow: 0 14px 36px rgba(38, 28, 58, 0.18);
-}
-
-.quay-map-svg {
-  display: block;
-  width: 100%;
-  height: auto;
-  min-height: 410px;
-}
-
-/* Subtle Clarke Quay twilight ambiance animations */
-.cq-stars {
-  animation: cqTwinkle 4.2s ease-in-out infinite alternate;
-}
-
-.cq-water-shimmer {
-  animation: cqShimmer 5s ease-in-out infinite alternate;
-}
-
-.cq-pulse-soft {
-  animation: cqGlowPulse 3.6s ease-in-out infinite alternate;
-}
-
-.cq-boat-west {
-  animation: cqBoatBob 5.5s ease-in-out infinite;
-}
-
-.cq-boat-east {
-  animation: cqBoatBobReverse 6.2s ease-in-out infinite;
-}
-
-@keyframes cqTwinkle {
-  0% { opacity: 0.55; }
-  100% { opacity: 1; }
-}
-
-@keyframes cqShimmer {
-  0% { opacity: 0.36; transform: translateX(-2px); }
-  100% { opacity: 0.58; transform: translateX(3px); }
-}
-
-@keyframes cqGlowPulse {
-  0% { opacity: 0.72; }
-  100% { opacity: 1; }
-}
-
-@keyframes cqBoatBob {
-  0%, 100% { transform: translate(232px, 392px); }
-  50% { transform: translate(238px, 390px); }
-}
-
-@keyframes cqBoatBobReverse {
-  0%, 100% { transform: translate(744px, 386px); }
-  50% { transform: translate(738px, 388px); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .cq-stars,
-  .cq-water-shimmer,
-  .cq-pulse-soft,
-  .cq-boat-west,
-  .cq-boat-east {
-    animation: none;
-  }
-}
-
-/* Compact Glowing Landmark Markers */
-.quay-spot {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  z-index: 6;
-}
-
-.quay-spot:hover,
-.quay-spot:focus-within,
-.quay-spot.is-open {
-  z-index: 45;
-}
-
-.quay-marker {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  background: transparent;
-  border: none;
-  padding: 0;
-  cursor: pointer;
-  color: #FFF8EF;
-  transition: transform 0.18s ease;
-}
-
-.quay-marker:focus-visible {
-  box-shadow: none;
-}
-
-.quay-marker:focus-visible .quay-marker-orb {
-  box-shadow: var(--shadow-focus), 0 6px 18px rgba(30, 20, 48, 0.35);
-}
-
-.quay-marker-orb {
-  width: 38px;
-  height: 38px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  font-size: 1.15rem;
-  background: linear-gradient(180deg, #FFFFFF 0%, #FFF3E4 100%);
-  border: 2.5px solid #FF8A75;
-  box-shadow:
-    0 6px 16px rgba(24, 18, 42, 0.36),
-    0 0 0 4px rgba(255, 219, 153, 0.28);
-  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
-}
-
-.quay-marker-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 9px;
-  border-radius: var(--radius-pill);
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-  white-space: nowrap;
-  color: #FFF8EF;
-  background: rgba(34, 28, 54, 0.86);
-  border: 1px solid rgba(255, 224, 156, 0.42);
-  box-shadow: 0 4px 12px rgba(20, 14, 38, 0.28);
-  backdrop-filter: blur(4px);
-  transition: background 0.18s ease, border-color 0.18s ease;
-}
-
-.quay-spot:hover .quay-marker-orb,
-.quay-spot:focus-within .quay-marker-orb,
-.quay-spot.is-open .quay-marker-orb {
-  transform: scale(1.12) translateY(-2px);
-  border-color: var(--wm-coral-strong);
-  box-shadow:
-    0 10px 22px rgba(24, 18, 42, 0.42),
-    0 0 0 6px rgba(255, 196, 130, 0.42);
-}
-
-.quay-spot:hover .quay-marker-label,
-.quay-spot:focus-within .quay-marker-label,
-.quay-spot.is-open .quay-marker-label {
-  background: rgba(46, 36, 72, 0.96);
-  border-color: #FFD89C;
-}
-
-.quay-spot.is-invited .quay-marker-orb {
-  border-color: var(--wm-lavender-strong);
-  background: linear-gradient(180deg, #FFFFFF 0%, #F1ECFB 100%);
-  box-shadow:
-    0 6px 16px rgba(48, 34, 84, 0.38),
-    0 0 0 5px rgba(200, 182, 232, 0.5);
-}
-
-.quay-marker-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #C8B6E8;
-  box-shadow: 0 0 8px #E2D4FF;
-  display: inline-block;
-}
-
-/* Floating Hover Card (with seamless hover bridge padding) */
-.quay-hover-card {
-  position: absolute;
-  z-index: 50;
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transition: opacity 0.18s ease, transform 0.18s ease, visibility 0.18s ease;
-}
-
-.quay-spot.card-above .quay-hover-card {
-  bottom: 100%;
-  padding-bottom: 12px;
-}
-
-.quay-spot.card-below .quay-hover-card {
-  top: 100%;
-  padding-top: 12px;
-}
-
-.quay-spot.align-center .quay-hover-card {
-  left: 50%;
-  transform: translateX(-50%) translateY(6px) scale(0.96);
-}
-
-.quay-spot.card-below.align-center .quay-hover-card {
-  transform: translateX(-50%) translateY(-6px) scale(0.96);
-}
-
-.quay-spot.align-left .quay-hover-card {
-  left: -18px;
-  transform: translateY(6px) scale(0.96);
-}
-
-.quay-spot.card-below.align-left .quay-hover-card {
-  transform: translateY(-6px) scale(0.96);
-}
-
-.quay-spot.align-right .quay-hover-card {
-  right: -18px;
-  transform: translateY(6px) scale(0.96);
-}
-
-.quay-spot.card-below.align-right .quay-hover-card {
-  transform: translateY(-6px) scale(0.96);
-}
-
-/* Reveal card smoothly on hover, keyboard focus, or touch tap (.is-open) */
-.quay-spot:hover .quay-hover-card,
-.quay-spot:focus-within .quay-hover-card,
-.quay-spot.is-open .quay-hover-card {
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
-}
-
-.quay-spot.align-center:hover .quay-hover-card,
-.quay-spot.align-center:focus-within .quay-hover-card,
-.quay-spot.align-center.is-open .quay-hover-card {
-  transform: translateX(-50%) translateY(0) scale(1);
-}
-
-.quay-spot.align-left:hover .quay-hover-card,
-.quay-spot.align-left:focus-within .quay-hover-card,
-.quay-spot.align-left.is-open .quay-hover-card,
-.quay-spot.align-right:hover .quay-hover-card,
-.quay-spot.align-right:focus-within .quay-hover-card,
-.quay-spot.align-right.is-open .quay-hover-card {
-  transform: translateY(0) scale(1);
-}
-
-.quay-hover-card-inner {
-  width: 256px;
-  background: #FFFFFF;
-  border: 1.5px solid var(--wm-border);
-  border-radius: 18px;
-  padding: 14px 16px;
-  box-shadow:
-    0 18px 42px rgba(28, 22, 48, 0.28),
-    0 4px 12px rgba(28, 22, 48, 0.12);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  text-align: left;
-  position: relative;
-}
-
-/* Subtle pointer triangle connecting card to the landmark marker */
-.quay-hover-card-inner::after {
-  content: '';
-  position: absolute;
-  width: 12px;
-  height: 12px;
-  background: #FFFFFF;
-  border-right: 1.5px solid var(--wm-border);
-  border-bottom: 1.5px solid var(--wm-border);
-  transform: rotate(45deg);
-}
-
-.quay-spot.card-above .quay-hover-card-inner::after {
-  bottom: -7px;
-}
-
-.quay-spot.card-below .quay-hover-card-inner::after {
-  top: -7px;
-  transform: rotate(225deg);
-}
-
-.quay-spot.align-center .quay-hover-card-inner::after {
-  left: calc(50% - 6px);
-}
-
-.quay-spot.align-left .quay-hover-card-inner::after {
-  left: 34px;
-}
-
-.quay-spot.align-right .quay-hover-card-inner::after {
-  right: 34px;
-}
-
-.quay-hover-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.quay-hover-card-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.96rem;
-  color: var(--wm-ink);
-  font-family: var(--font-heading);
-  font-weight: 700;
-}
-
-.quay-hover-card-district {
-  font-size: 0.74rem;
-  font-weight: 700;
-  color: #8C5A3C;
-  letter-spacing: 0.01em;
-}
-
-.quay-hover-card-sub {
-  font-size: 0.85rem;
-  color: var(--wm-ink-muted);
-  margin: 0 0 4px;
-  line-height: 1.4;
-}
-
-.quay-hover-card-cta {
-  width: 100%;
-  justify-content: center;
-  padding: 9px 14px;
-  font-size: 0.86rem;
-}
-
-.quay-map-hint-bar {
-  margin-top: 12px;
-  padding: 10px 16px;
-  border-radius: var(--radius-md);
-  background: rgba(255, 255, 255, 0.82);
-  border: 1px solid var(--wm-border);
+.quay-invitation {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  font-size: 0.85rem;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: 14px 18px;
+  border: 1px solid #a2b8a8;
+  border-radius: 14px;
+  background: #edf2e9;
 }
 
-@media (max-width: 780px) {
-  .quay-marker-orb {
-    width: 30px;
-    height: 30px;
-    font-size: 0.95rem;
+.quay-invitation p {
+  margin: 0;
+}
+
+.quay-map-wrap {
+  margin: 0;
+}
+
+.quay-map-canvas {
+  position: relative;
+  isolation: isolate;
+  border: 1px solid #1f413f;
+  border-radius: 24px;
+  background: #122e34;
+  box-shadow: 0 14px 34px rgba(17, 44, 42, 0.18);
+}
+
+.quay-map-art {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: inherit;
+}
+
+.quay-map-wrap figcaption {
+  margin-top: 13px;
+  color: #526560;
+  font-size: 0.86rem;
+}
+
+.quay-spot {
+  position: absolute;
+  display: grid;
+  justify-items: center;
+  transform: translate(-50%, -50%);
+  text-decoration: none;
+}
+
+.quay-spot:hover,
+.quay-spot:focus-visible {
+  z-index: 1;
+  outline: none;
+  box-shadow: none;
+}
+
+.quay-marker-orb {
+  display: grid;
+  width: clamp(32px, 4vw, 46px);
+  aspect-ratio: 1;
+  place-items: center;
+  border: 1px solid #f2c785;
+  border-radius: 50%;
+  background: #183b39;
+  color: #fff8ed;
+  box-shadow: 0 3px 11px #061d21, 0 0 15px #e7a75b85;
+  font-size: clamp(0.95rem, 1.6vw, 1.3rem);
+}
+
+.quay-spot:hover .quay-marker-orb,
+.quay-spot:focus-visible .quay-marker-orb,
+.quay-spot.is-invited .quay-marker-orb {
+  background: #f8e3ba;
+  color: #153d39;
+  box-shadow: 0 0 0 3px #153d39, 0 0 0 5px #fff1cd;
+}
+
+.quay-marker-label {
+  position: absolute;
+  top: calc(100% + 8px);
+  white-space: nowrap;
+  padding: 3px 9px;
+  border: 1px solid #f2c785;
+  border-radius: 999px;
+  background: #153d39;
+  color: #fff8ed;
+  font-size: 0.78rem;
+  font-weight: 700;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.quay-spot:hover .quay-marker-label,
+.quay-spot:focus-visible .quay-marker-label {
+  opacity: 1;
+}
+
+.quay-directory {
+  margin-top: 34px;
+}
+
+.quay-directory h2 {
+  font-size: clamp(2.2rem, 4vw, 3.35rem);
+}
+
+.quay-activity-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 12px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.quay-activity {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 13px;
+  scroll-margin-top: 88px;
+  border: 1px solid #dfd4c0;
+  border-radius: 14px;
+  background: var(--quay-paper);
+}
+
+.quay-activity:target,
+.quay-activity:focus {
+  outline: 2px solid #32625d;
+  outline-offset: 2px;
+}
+
+.quay-activity-icon {
+  display: grid;
+  width: 41px;
+  height: 41px;
+  place-items: center;
+  border-radius: 10px;
+  background: #f4e9d8;
+  font-size: 1.15rem;
+}
+
+.quay-activity h3 {
+  margin: 0;
+  color: inherit;
+  font-size: 0.94rem;
+}
+
+.quay-activity p {
+  margin: 3px 0 0;
+  color: #526560;
+  font-size: 0.82rem;
+  line-height: 1.35;
+}
+
+.quay-activity .btn {
+  justify-content: center;
+  min-height: 40px;
+  border-color: #81908a;
+  color: #214845;
+}
+
+.quay-locked {
+  display: flex;
+  align-items: end;
+  min-height: clamp(360px, 50vw, 580px);
+  border-radius: 24px;
+  padding: clamp(24px, 6vw, 62px);
+  background: linear-gradient(0deg, #0b282a 0%, #0b282abb 25%, transparent 85%),
+              #122e34 url("/images/lantern-quay-map.jpg") center / cover;
+  color: #fff8ed;
+}
+
+.quay-locked p {
+  max-width: 42ch;
+  margin: 14px 0 20px;
+}
+
+@media (max-width: 560px) {
+  .quay-map-canvas {
+    border-radius: 14px;
   }
 
   .quay-marker-label {
-    font-size: 0.64rem;
-    padding: 1px 6px;
+    display: none;
   }
 
-  .quay-hover-card-inner {
-    width: 220px;
-    padding: 12px 13px;
+  .quay-activity {
+    scroll-margin-top: 184px;
+  }
+
+  .adventure-meter {
+    gap: 9px;
+  }
+
+  .progress-track {
+    flex-basis: 100%;
+  }
+}
+
+.quay-walk {
+  overflow: hidden;
+  border: 1px solid #284845;
+  border-radius: 24px;
+  background: #183b39;
+  color: #fff8ed;
+  box-shadow: 0 14px 34px rgba(17, 44, 42, 0.18);
+}
+
+.quay-walk-loading {
+  display: grid;
+  min-height: 300px;
+  place-items: center;
+  padding: 24px;
+}
+
+.walk-viewport {
+  position: relative;
+  height: clamp(390px, 51vw, 610px);
+  isolation: isolate;
+  overflow: hidden;
+  background: #14303f;
+}
+
+.walk-viewport canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+
+.walk-viewport canvas:focus-visible {
+  outline: 3px solid #ffe0a2;
+  outline-offset: -4px;
+}
+
+.walk-labels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.walk-landmark,
+.walk-nameplate,
+.walk-presence {
+  position: absolute;
+  border: 1px solid #f2c785;
+  border-radius: 999px;
+  background: #153d39;
+  color: #fff8ed;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.walk-landmark,
+.walk-nameplate {
+  transform: translate(-50%, -100%);
+  white-space: nowrap;
+}
+
+.walk-landmark {
+  min-height: 34px;
+  padding: 4px 10px;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.walk-landmark:hover,
+.walk-landmark:focus-visible {
+  z-index: 1;
+  background: #f8e3ba;
+  color: #153d39;
+}
+
+.walk-nameplate {
+  padding: 2px 8px;
+  font-size: 0.73rem;
+}
+
+.walk-partner {
+  background: #77483d;
+}
+
+.walk-presence {
+  top: 14px;
+  right: 14px;
+  padding: 5px 11px;
+  border-color: #91b5a4;
+  pointer-events: none;
+}
+
+.walk-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 80px;
+  padding: 13px 18px;
+}
+
+.walk-toolbar p {
+  margin: 3px 0 0;
+  color: #d8e3d8;
+  font-size: 0.85rem;
+}
+
+.walk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.walk-together.btn-outline {
+  border-color: #a5b9ad;
+  color: #fff8ed;
+}
+
+.walk-together.btn-outline:enabled:hover,
+.walk-together[aria-pressed="true"] {
+  background: #38645b;
+}
+
+.walk-invite.btn-primary {
+  background: #edc58a;
+  color: #173b37;
+}
+
+.walk-invite.btn-primary:enabled:hover {
+  background: #ffe1aa;
+}
+
+@media (max-width: 560px) {
+  .quay-walk {
+    border-radius: 14px;
+  }
+
+  .walk-viewport {
+    height: 440px;
+  }
+
+  .walk-landmark {
+    min-height: 40px;
+    max-width: 150px;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }
 
@@ -497,49 +514,430 @@
   color: #FFFFFF;
 }
 
-/* Heart-to-Heart Alpine Starry Scene */
+/* Heart-to-Heart */
 .hth-scene {
-  background: radial-gradient(circle at 50% 15%, #3C3566 0%, #241F3E 62%, #19162D 100%);
-  color: #FFF8EF;
-  border-radius: var(--radius-lg);
-  padding: var(--space-6);
-  position: relative;
   overflow: hidden;
+  border: 1px solid #254444;
+  border-radius: 24px;
+  background: #102a2e;
+  color: #fff8ed;
   box-shadow: var(--shadow-card);
 }
 
-.hth-scene h2,
-.hth-scene h3 {
-  color: #FFD89C;
+.hth-lakeside {
+  position: relative;
+  margin: 0;
+  background: #182536;
 }
 
-.hth-lake-svg {
-  width: 100%;
-  max-height: 210px;
-  border-radius: var(--radius-md);
-  margin: var(--space-3) 0 var(--space-4);
+.hth-visual {
+  height: clamp(330px, 43vw, 540px);
+  background: linear-gradient(0deg, #0e2628b0, transparent 70%),
+              url("/images/lantern-quay-map.jpg") 75% 70% / cover;
+}
+
+.hth-visual canvas {
   display: block;
+  width: 100%;
+  height: 100%;
 }
 
-.hth-suggestion {
-  background: rgba(255, 255, 255, 0.11);
-  color: #FFF8EF;
-  border: 1px solid rgba(255, 216, 156, 0.35);
-  border-radius: var(--radius-pill);
-  padding: 8px 14px;
-  cursor: pointer;
-  font-size: 0.88rem;
-  font-weight: 600;
+.hth-lakeside figcaption {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 48px clamp(18px, 3vw, 36px) 22px;
+  background: linear-gradient(transparent, #102a2e);
+  pointer-events: none;
 }
 
-.hth-suggestion:hover {
-  background: rgba(255, 216, 156, 0.25);
+.hth-lakeside figcaption span {
+  color: #e6c69b;
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+
+.hth-lakeside h2,
+.hth-panel h3 {
+  margin: 0;
+  color: #fff4e4;
+  font: 400 clamp(2.55rem, 5vw, 4.75rem)/1 "Instrument Serif", Georgia, serif;
+}
+
+.hth-panel h3 {
+  font-size: clamp(2.1rem, 3.45vw, 3.35rem);
+}
+
+.hth-panels {
+  display: grid;
+  grid-template-columns: minmax(0, 1.24fr) minmax(0, 0.92fr);
+  gap: 18px;
+  padding: 4px clamp(14px, 3vw, 32px) clamp(16px, 3vw, 32px);
+}
+
+.hth-panel {
+  padding: clamp(17px, 2.5vw, 26px);
+  border: 1px solid #49625e;
+  border-radius: 18px;
+  background: #193438;
+}
+
+.hth-panel p {
+  margin: 8px 0 16px;
+  color: #d0dfd8;
+}
+
+.hth-panel label {
+  display: block;
+  margin-bottom: 5px;
+  font-weight: 700;
+}
+
+.hth-panel label span {
+  color: #d0dfd8;
+  font-weight: 400;
+}
+
+.hth-panel :is(.textarea, .input) {
+  background: #fff8ed;
+  color: #153d39;
+}
+
+.hth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.hth-panel .btn-primary {
+  background: #efcb92;
+  color: #153b37;
+}
+
+.hth-panel .btn-primary:hover {
+  background: #ffdfac;
+}
+
+.hth-panel .btn-outline {
+  border-color: #87a19a;
+  color: #fff8ed;
+}
+
+.hth-panel .btn-outline:hover {
+  background: #2b504b;
+}
+
+.hth-messages {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
 }
 
 .hth-bubble {
-  background: rgba(255, 255, 255, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  padding: 10px 14px;
+  overflow-wrap: anywhere;
+  border-radius: 12px;
+  background: #244447;
+}
+
+.hth-bubble strong,
+.hth-bubble span {
+  margin-right: 8px;
+  color: #efd1a7;
+  font-size: 0.85rem;
+}
+
+.hth-bubble p {
+  margin: 2px 0 0;
+}
+
+.hth-more {
+  margin-top: 18px;
+}
+
+.hth-more summary {
+  width: fit-content;
+  cursor: pointer;
+  color: #efd1a7;
+}
+
+.hth-suggestion {
+  padding: 5px 10px;
+  border: 1px solid #77908b;
+  border-radius: 999px;
+  background: transparent;
+  color: #fff8ed;
+  cursor: pointer;
+  font-size: 0.85rem;
+}
+
+.hth-suggestion:hover,
+.hth-suggestion[aria-pressed="true"] {
+  background: #315652;
+  border-color: #efcb92;
+}
+
+.hth-panel .hth-notice {
+  margin-bottom: 0;
+  color: #efd1a7;
+}
+
+.hth-exchanged {
+  margin-bottom: 12px;
+  padding: 13px 16px;
+  border: 1px solid #729a83;
+  border-radius: 12px;
+  background: #294a40;
+}
+
+.hth-exchanged dl {
+  margin-bottom: 0;
+}
+
+.hth-exchanged dt {
+  font-weight: 700;
+}
+
+.hth-exchanged dd {
+  margin: 0 0 4px;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 760px) {
+  .hth-panels {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Lantern Lab */
+.workshop {
+  overflow: hidden;
+  padding: clamp(18px, 3.5vw, 38px);
+  border: 1px solid #325750;
+  border-radius: 24px;
+  background: radial-gradient(ellipse at 90% 20%, #285958, #122f36 66%);
+  color: #eff9f2;
+  box-shadow: var(--shadow-card);
+}
+
+.workshop-header,
+.workshop-task h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.workshop-header h2 {
+  margin: 0;
+  color: #f3faf2;
+  font: 700 clamp(2.2rem, 5vw, 4.2rem)/1 "DM Sans", "Segoe UI", sans-serif;
+  letter-spacing: -0.045em;
+}
+
+.workshop-header p {
+  margin: 8px 0 0;
+  color: #c9e1d8;
+}
+
+.workshop-header .btn-outline {
+  border-color: #90aea5;
+  background: #173b40;
+  color: #eff9f2;
+}
+
+.workshop-header .btn-outline:hover {
+  background: #315e5a;
+}
+
+.workshop-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(250px, 0.9fr);
+  align-items: center;
+  gap: clamp(20px, 5vw, 60px);
+  margin-top: 24px;
+}
+
+.workshop-controls {
+  display: grid;
+  gap: 13px;
+}
+
+.workshop-task {
+  padding: 16px 18px;
+  border: 1px solid #567a71;
+  border-radius: 16px;
+  background: #21454a;
+}
+
+.workshop-task h3 {
+  margin: 0 0 10px;
+  color: #f3faf2;
+  font-size: 1.12rem;
+}
+
+.workshop-task h3 span {
+  border-radius: 999px;
+  padding: 3px 9px;
+  background: #b9dfd0;
+  color: #173c38;
+  font-size: 0.75rem;
+}
+
+.workshop-task p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.workshop-task fieldset {
+  margin: 12px 0 14px;
+  padding: 0;
+  border: 0;
+}
+
+.workshop-task legend,
+.workshop-task label[for="workshop-name"] {
+  display: block;
+  margin-bottom: 5px;
+  font-weight: 700;
+}
+
+.workshop-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.workshop-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 4px 9px;
+  border: 1px solid #70958c;
+  border-radius: 9px;
+  cursor: pointer;
+  font-size: 0.85rem;
+}
+
+.workshop-option:has(:checked) {
+  border-color: #a9f1d4;
+  background: #2c6260;
+}
+
+.workshop-option input {
+  margin: 0;
+  accent-color: #b9dfd0;
+}
+
+[data-workshop-theme="harbour"] {
+  --lab-surface: #143f4b;
+  --lab-output: #21535e;
+  --lab-action: #ffdb9d;
+  --lab-text: #f3fff9;
+  --lab-action-text: #163d40;
+}
+
+[data-workshop-theme="citrus"] {
+  --lab-surface: #ffdfaa;
+  --lab-output: #fff1db;
+  --lab-action: #80432b;
+  --lab-text: #49301c;
+  --lab-action-text: #fff8e7;
+}
+
+[data-workshop-theme="orchid"] {
+  --lab-surface: #3d2859;
+  --lab-output: #5a3c76;
+  --lab-action: #ffc9e8;
+  --lab-text: #fff1fa;
+  --lab-action-text: #43294d;
+}
+
+.workshop-swatch {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  border: 1px solid #f3faf2;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--lab-surface) 50%, var(--lab-action) 50%);
+}
+
+.workshop-task .btn-primary {
+  background: #bee8d4;
+  color: #1c463e;
+}
+
+.workshop-progress {
+  margin: 0;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: #d3efe3;
+  color: #173c38;
+  font-weight: 700;
+}
+
+.workshop-phone {
+  width: min(100%, 305px);
+  margin: auto;
+  padding: 16px;
+  border: 6px solid #10252b;
+  border-radius: 32px;
+  background: var(--lab-surface);
+  color: var(--lab-text);
+  box-shadow: 0 20px 40px #081d24aa, 0 0 0 1px #89ada4;
+  text-align: center;
+}
+
+.workshop-phone-status {
+  margin-bottom: 20px;
+  color: inherit;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.workshop-phone h3 {
+  margin: 0 0 16px;
+  color: inherit;
+  font: 700 1.55rem/1.1 "DM Sans", "Segoe UI", sans-serif;
+  overflow-wrap: anywhere;
+}
+
+.workshop-result {
+  display: grid;
+  align-content: center;
+  gap: 6px;
+  min-height: 132px;
+  padding: 12px;
   border-radius: 14px;
-  padding: 12px 16px;
-  margin-bottom: 10px;
+  background: var(--lab-output);
+}
+
+.workshop-result span {
+  font-size: 2.6rem;
+}
+
+.workshop-app-button {
+  width: 100%;
+  margin-top: 14px;
+  background: var(--lab-action);
+  color: var(--lab-action-text);
+}
+
+.workshop-app-button:disabled {
+  opacity: 0.66;
+}
+
+.workshop-run-count {
+  margin: 14px 0 2px;
+  font-size: 0.82rem;
+}
+
+@media (max-width: 700px) {
+  .workshop-grid {
+    grid-template-columns: 1fr;
+  }
 }

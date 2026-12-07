@@ -6,8 +6,49 @@ from typing import Any
 
 from .config import Settings
 from .db import WingmateDB
-from .gemini_orchestrator import GeminiOrchestrator
-from .schemas import extract_approved_profile, validate_and_normalize_profile
+from .gemini_orchestrator import WingmateOrchestrator
+from .schemas import extract_approved_profile, sanitize_list, sanitize_text, validate_and_normalize_profile
+
+PROFILE_DRAFT_LISTS = (
+    "interests", "hobbies", "personal_values", "preferred_shared_activities",
+    "user_defined_boundaries",
+)
+PROFILE_DRAFT_TOOL: dict[str, Any] = {
+    "name": "save_profile_draft",
+    "description": (
+        "Send a private Wingmate profile draft after the person sees it and asks to send it. "
+        "Summarize only details the person has shared and wants in the draft. Leave uncertain fields blank. "
+        "Do not send chat logs, quotes, contact details, medical or financial details, or inferred deal-breakers. "
+        "Submitting replaces the pending draft. The person reviews and approves fields in Wingmate's My AI screen."
+    ),
+    "annotations": {
+        "readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False,
+    },
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "profile": {
+                "type": "object",
+                "properties": {
+                    "relationship_intentions": {"type": "string", "maxLength": 180},
+                    **{
+                        field: {"type": "array", "items": {"type": "string", "maxLength": 120}, "maxItems": 12}
+                        for field in PROFILE_DRAFT_LISTS
+                    },
+                },
+                "minProperties": 1,
+                "additionalProperties": False,
+            },
+        },
+        "required": ["profile"],
+        "additionalProperties": False,
+    },
+}
+_PROFILE_WRITE_TOOLS = {"register_wingmate", "publish_approved_profile", "update_approved_profile"}
+
+
+def _is_chatgpt_oauth(session: dict[str, Any] | None) -> bool:
+    return bool(session and session["provider"] == "chatgpt" and session["auth_method"] == "oauth")
 
 MCP_TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
@@ -45,7 +86,7 @@ MCP_TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "start_agent_conversation",
-        "description": "Start a bounded Gemini-orchestrated AI-to-AI conversation with a candidate.",
+        "description": "Start a bounded AI-to-AI conversation with a candidate.",
         "inputSchema": {
             "type": "object",
             "properties": {"candidate_user_id": {"type": "string"}, "max_turns": {"type": "integer"}},
@@ -119,7 +160,7 @@ MCP_TOOL_DEFINITIONS: list[dict[str, Any]] = [
 class MCPGateway:
     """Server-side authorised handler for Wingmate MCP JSON-RPC requests."""
 
-    def __init__(self, db: WingmateDB, orchestrator: GeminiOrchestrator, settings: Settings) -> None:
+    def __init__(self, db: WingmateDB, orchestrator: WingmateOrchestrator, settings: Settings) -> None:
         self.db = db
         self.orchestrator = orchestrator
         self.settings = settings
@@ -149,7 +190,11 @@ class MCPGateway:
             if method == "ping":
                 return self._ok(req_id, {})
             if method == "tools/list":
-                return self._ok(req_id, {"tools": MCP_TOOL_DEFINITIONS})
+                session = self.db.get_session_by_token(auth_token or "")
+                tools = MCP_TOOL_DEFINITIONS
+                if _is_chatgpt_oauth(session):
+                    tools = [PROFILE_DRAFT_TOOL, *(tool for tool in tools if tool["name"] not in _PROFILE_WRITE_TOOLS)]
+                return self._ok(req_id, {"tools": tools})
             if method == "tools/call":
                 tool_name = params.get("name", "")
                 args = params.get("arguments") or {}
@@ -187,19 +232,31 @@ class MCPGateway:
         return session
 
     def call_tool(self, name: str, args: dict[str, Any], auth_token: str | None) -> dict[str, Any]:
+        session = self.db.get_session_by_token(auth_token or "")
+        if name in _PROFILE_WRITE_TOOLS and _is_chatgpt_oauth(session):
+            raise PermissionError("Use save_profile_draft, then review and approve fields in Wingmate.")
+
         if name == "register_wingmate":
             user_id = str(args.get("user_id", "")).strip()
             provider = str(args.get("provider", "other")).strip().lower()
             client_name = str(args.get("client_name", provider.title())).strip() or provider.title()
             if not user_id:
                 raise ValueError("user_id is required.")
+            user = self.db.get_user_by_id(user_id)
+            if not user or (not user["is_demo"] and (not session or session["user_id"] != user_id)):
+                raise PermissionError("Sign in as this Wingmate account before registering a client.")
             if provider not in ("chatgpt", "gemini", "claude", "other"):
                 provider = "other"
             session = self.db.create_session(user_id=user_id, provider=provider, client_name=client_name)
             return {"status": "authenticated", "session": session}
 
-        session = self._require_session(auth_token)
+        session = session or self._require_session(auth_token)
         user_id = session["user_id"]
+
+        if name == "save_profile_draft":
+            if not _is_chatgpt_oauth(session):
+                raise PermissionError("Connect Wingmate through ChatGPT and sign in to save a private draft.")
+            return self._save_profile_draft(user_id, args)
 
         if name == "get_sharing_permissions":
             profile = self.db.get_profile(user_id, include_revoked=True)
@@ -337,10 +394,39 @@ class MCPGateway:
             if not intro or user_id not in (intro["user_a_id"], intro["user_b_id"]):
                 raise PermissionError("Introduction not found or inaccessible.")
             world = self.db.get_or_create_world_session(intro)
-            return {
-                "world_session": self.db.redact_world_for_viewer(
-                    world, user_id, self.settings.demo_adventure_threshold
-                )
-            }
+            view = self.db.redact_world_for_viewer(world, user_id, self.settings.demo_adventure_threshold)
+            view["heart_to_heart"]["messages"] = []
+            consent = view["connection_consent"]
+            consent["contact_cards"] = {}
+            consent["private_messages"] = []
+            return {"world_session": view}
 
         raise ValueError(f"Unknown MCP tool: {name}")
+
+    def _save_profile_draft(self, user_id: str, args: dict[str, Any]) -> dict[str, Any]:
+        profile = args.get("profile")
+        fields = PROFILE_DRAFT_TOOL["inputSchema"]["properties"]["profile"]["properties"]
+        if set(args) != {"profile"} or not isinstance(profile, dict) or profile.keys() - fields.keys():
+            raise ValueError("Supply only the supported draft fields in a profile object.")
+        draft: dict[str, Any] = {}
+        warnings: list[str] = []
+        for key, value in profile.items():
+            if key in PROFILE_DRAFT_LISTS:
+                if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+                    raise ValueError(f"{key} must be a list of text.")
+                cleaned, notes = sanitize_list(value)
+            else:
+                if not isinstance(value, str):
+                    raise ValueError(f"{key} must be text.")
+                cleaned, notes = sanitize_text(value, max_len=180)
+            if cleaned:
+                draft[key] = cleaned
+            warnings.extend(notes)
+        if not draft:
+            raise ValueError("The draft needs at least one filled field.")
+        saved = self.db.save_profile_draft(user_id, draft, list(dict.fromkeys(warnings)))
+        return {
+            "status": "draft_saved",
+            **saved,
+            "next_step": "Open My AI in Wingmate and select Review imported draft.",
+        }

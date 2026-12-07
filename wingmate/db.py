@@ -12,6 +12,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -21,8 +22,9 @@ from .mini_games import (
     default_extra_state,
     ensure_extra_state,
 )
-from .schemas import extract_approved_profile
+from .schemas import extract_approved_profile, validate_and_normalize_profile
 from .seed_data import CINEMA_ROUNDS, DEMO_USERS
+from .social_auth import Identity
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -134,6 +136,23 @@ class WingmateDB:
                     profile_json TEXT NOT NULL,
                     revoked INTEGER NOT NULL DEFAULT 0,
                     updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS profile_drafts (
+                    user_id TEXT PRIMARY KEY,
+                    draft_id TEXT NOT NULL,
+                    draft_json TEXT NOT NULL,
+                    received_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS social_identities (
+                    issuer TEXT NOT NULL,
+                    client_id TEXT NOT NULL,
+                    subject TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    PRIMARY KEY (issuer, client_id, subject),
+                    UNIQUE (issuer, client_id, user_id)
                 );
 
                 CREATE TABLE IF NOT EXISTS sessions (
@@ -386,7 +405,7 @@ class WingmateDB:
             row = self._conn.execute(
                 "SELECT * FROM users WHERE email = ?", (clean_email,)
             ).fetchone()
-        if not row or not _verify_password(
+        if not row or not row["password_hash"] or not _verify_password(
             str(password or ""), row["password_salt"], row["password_hash"]
         ):
             raise PermissionError("Invalid email or password.")
@@ -412,6 +431,85 @@ class WingmateDB:
             "display_name": row["display_name"],
             "is_demo": bool(row["is_demo"]),
             "created_at": row["created_at"],
+        }
+
+    def get_social_user(self, identity: Identity) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT user_id FROM social_identities WHERE issuer = ? AND client_id = ? AND subject = ?",
+                (identity.issuer, identity.client_id, identity.subject),
+            ).fetchone()
+            return self.get_user_by_id(row["user_id"]) if row else None
+
+    def get_social_providers(self, user_id: str) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT DISTINCT provider FROM social_identities WHERE user_id = ?", (user_id,),
+            ).fetchall()
+        return [row["provider"] for row in rows]
+
+    def email_in_use(self, email: str) -> bool:
+        with self._lock:
+            return self._conn.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone() is not None
+
+    def _insert_social_identity(self, identity: Identity, user_id: str) -> None:
+        try:
+            self._conn.execute(
+                "INSERT INTO social_identities (issuer, client_id, subject, provider, user_id) VALUES (?, ?, ?, ?, ?)",
+                (identity.issuer, identity.client_id, identity.subject, identity.provider, user_id),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("This account already has a sign-in link for that provider.") from exc
+
+    def link_social_user(self, identity: Identity, user_id: str) -> dict[str, Any]:
+        with self._lock, self._conn:
+            user = self.get_user_by_id(user_id)
+            if not user or user["is_demo"] or user["email"] != identity.email:
+                raise PermissionError("Choose the provider account that matches your Wingmate email.")
+            linked = self.get_social_user(identity)
+            if linked and linked["user_id"] != user_id:
+                raise PermissionError("This sign-in is already linked to another Wingmate account.")
+            if not linked:
+                self._insert_social_identity(identity, user_id)
+        return user
+
+    def register_social_user(self, identity: Identity, display_name: str, age_confirmed: bool) -> dict[str, Any]:
+        if len(identity.email) > 254 or not EMAIL_RE.fullmatch(identity.email):
+            raise ValueError("The provider must supply a verified email address.")
+        user_id = f"usr_{uuid.uuid4().hex[:10]}"
+        profile, _ = validate_and_normalize_profile(
+            {
+                "display_name": display_name,
+                "age_eligibility_confirmed": age_confirmed,
+                "information_provenance": {"display_name": "explicit"},
+                "sharing_permissions": {
+                    "allow_matchmaking": False, "allow_agent_conversations": False, "allow_virtual_world": False,
+                },
+                "source_provider": "social_account",
+            },
+            user_id=user_id,
+        )
+        created = _now_iso()
+        with self._lock, self._conn:
+            if self.email_in_use(identity.email) or self.get_social_user(identity):
+                raise ValueError("A Wingmate account already exists. Sign in the original way and link the provider in Profile.")
+            self._conn.execute(
+                """
+                INSERT INTO users (
+                    user_id, email, display_name, password_salt, password_hash,
+                    age_confirmed, is_demo, created_at
+                ) VALUES (?, ?, ?, '', '', 1, 0, ?)
+                """,
+                (user_id, identity.email, profile["display_name"], created),
+            )
+            self._conn.execute(
+                "INSERT INTO profiles (user_id, profile_json, revoked, updated_at) VALUES (?, ?, 0, ?)",
+                (user_id, json.dumps(profile), created),
+            )
+            self._insert_social_identity(identity, user_id)
+        return {
+            "user_id": user_id, "email": identity.email, "display_name": profile["display_name"],
+            "is_demo": False, "created_at": created,
         }
 
     def delete_session(self, token: str) -> bool:
@@ -700,9 +798,59 @@ class WingmateDB:
     # ------------------------------------------------------------------
     # Profiles & Permissions
     # ------------------------------------------------------------------
-    def save_profile(self, profile: dict[str, Any]) -> dict[str, Any]:
-        user_id = profile["user_id"]
+    def save_profile_draft(
+        self, user_id: str, fields: dict[str, Any], warnings: list[str]
+    ) -> dict[str, str]:
+        data = json.dumps({"fields": fields, "warnings": warnings}, sort_keys=True)
         with self._lock:
+            prior = self._conn.execute(
+                "SELECT draft_id, draft_json, received_at FROM profile_drafts WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+            if prior and prior["draft_json"] == data:
+                return {"draft_id": prior["draft_id"], "received_at": prior["received_at"]}
+            draft_id, received_at = uuid.uuid4().hex, _now_iso()
+            self._conn.execute(
+                """
+                INSERT INTO profile_drafts (user_id, draft_id, draft_json, received_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    draft_id = excluded.draft_id,
+                    draft_json = excluded.draft_json,
+                    received_at = excluded.received_at
+                """,
+                (user_id, draft_id, data, received_at),
+            )
+            self._conn.commit()
+        return {"draft_id": draft_id, "received_at": received_at}
+
+    def get_profile_draft(self, user_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT draft_id, draft_json, received_at FROM profile_drafts WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {**json.loads(row["draft_json"]), "draft_id": row["draft_id"], "received_at": row["received_at"]}
+
+    def discard_profile_draft(self, user_id: str, draft_id: str) -> bool:
+        with self._lock:
+            result = self._conn.execute(
+                "DELETE FROM profile_drafts WHERE user_id = ? AND draft_id = ?", (user_id, draft_id)
+            )
+            self._conn.commit()
+            return result.rowcount == 1
+
+    def save_profile(self, profile: dict[str, Any], *, draft_id: str = "") -> dict[str, Any]:
+        user_id = profile["user_id"]
+        with self._lock, self._conn:
+            if draft_id:
+                removed = self._conn.execute(
+                    "DELETE FROM profile_drafts WHERE user_id = ? AND draft_id = ?", (user_id, draft_id)
+                )
+                if removed.rowcount != 1:
+                    raise ValueError("This draft has changed. Open the latest draft before saving.")
             self._conn.execute(
                 """
                 INSERT INTO profiles (user_id, profile_json, revoked, updated_at)
@@ -714,7 +862,6 @@ class WingmateDB:
                 """,
                 (user_id, json.dumps(profile), _now_iso()),
             )
-            self._conn.commit()
         return profile
 
     def get_profile(self, user_id: str, include_revoked: bool = False) -> dict[str, Any] | None:
@@ -754,6 +901,8 @@ class WingmateDB:
     def delete_user_data(self, user_id: str) -> None:
         with self._lock:
             self._conn.execute("DELETE FROM profiles WHERE user_id = ?", (user_id,))
+            self._conn.execute("DELETE FROM profile_drafts WHERE user_id = ?", (user_id,))
+            self._conn.execute("DELETE FROM social_identities WHERE user_id = ?", (user_id,))
             self._conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
             if user_id not in DEMO_USERS:
                 self._conn.execute("DELETE FROM users WHERE user_id = ?", (user_id,))
@@ -1131,6 +1280,21 @@ class WingmateDB:
         ensure_extra_state(session)
         return session
 
+    def update_shared_visit(
+        self,
+        session_id: str,
+        actor: str,
+        apply: Callable[[dict[str, Any]], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Apply a participant's choice while holding the lock for the read and write."""
+        with self._lock:
+            session = self.get_world_session(session_id)
+            if not session or session["status"] != "active" or actor not in (
+                session["user_a_id"], session["user_b_id"],
+            ):
+                raise PermissionError("Session not accessible.")
+            return self.update_world_session(apply(session))
+
     def update_world_session(self, session: dict[str, Any]) -> dict[str, Any]:
         ensure_extra_state(session)
         with self._lock:
@@ -1192,6 +1356,10 @@ class WingmateDB:
             consent["contact_cards"] = (
                 {viewer_id: cards[viewer_id]} if viewer_id in cards else {}
             )
+            consent["choices"] = {
+                uid: choice for uid, choice in consent.get("choices", {}).items()
+                if uid == viewer_id or choice != "request_contact_exchange"
+            }
 
         completed_count = len(view.get("completed_activities", []))
         view["adventure_progress"] = {

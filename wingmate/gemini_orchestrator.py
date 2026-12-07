@@ -1,4 +1,4 @@
-"""Gemini-powered isolated representative agents and matchmaking orchestrator."""
+"""Isolated representative agents and matchmaking orchestration."""
 
 from __future__ import annotations
 
@@ -20,11 +20,66 @@ GEMINI_ENDPOINT_TEMPLATE = (
 )
 
 
-class GeminiOrchestrator:
+class WingmateOrchestrator:
     """Coordinates isolated representative agents and explainable introductions."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        self.provider = settings.active_ai_provider
+
+    def _call_model_json(
+        self, system_instruction: str, user_prompt: str, max_tokens: int
+    ) -> dict[str, Any]:
+        if self.provider == "openai":
+            return self._call_openai_json(system_instruction, user_prompt, max_tokens)
+        return self._call_gemini_json(system_instruction, user_prompt, max_tokens)
+
+    def _call_openai_json(
+        self, system_instruction: str, user_prompt: str, max_tokens: int
+    ) -> dict[str, Any]:
+        payload = {
+            "model": self.settings.openai_model,
+            "instructions": system_instruction,
+            "input": user_prompt,
+            "max_output_tokens": max_tokens,
+            "text": {"format": {"type": "json_object"}},
+            "store": False,
+        }
+        req = urllib.request.Request(
+            "https://api.openai.com/v1/responses",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.settings.openai_api_key}",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                body = json.load(resp)
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"OpenAI request failed (HTTP {exc.code}).") from exc
+        except (urllib.error.URLError, TimeoutError) as exc:
+            raise RuntimeError("OpenAI request could not connect or timed out.") from exc
+        except (ValueError, UnicodeError) as exc:
+            raise RuntimeError("OpenAI returned an invalid response.") from exc
+
+        if not isinstance(body, dict) or body.get("status") != "completed":
+            raise RuntimeError("OpenAI did not complete the response.")
+        output = "".join(
+            part.get("text", "")
+            for item in body.get("output", [])
+            if item.get("type") == "message"
+            for part in item.get("content", [])
+            if part.get("type") == "output_text"
+        )
+        try:
+            parsed = json.loads(output)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError("OpenAI returned no valid JSON output.") from exc
+        if not isinstance(parsed, dict):
+            raise RuntimeError("OpenAI output must be a JSON object.")
+        return parsed
 
     def _call_gemini_json(
         self, system_instruction: str, user_prompt: str, max_tokens: int = 1200
@@ -56,8 +111,7 @@ class GeminiOrchestrator:
             with urllib.request.urlopen(req, timeout=25) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="ignore")[:240]
-            raise RuntimeError(f"Gemini HTTP {exc.code}: {detail}") from exc
+            raise RuntimeError(f"Gemini request failed (HTTP {exc.code}).") from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"Gemini network error: {exc.reason}") from exc
 
@@ -116,7 +170,7 @@ class GeminiOrchestrator:
         clean_focus, _ = sanitize_text(focus_topic, max_len=120)
         clean_nudge, _ = sanitize_text(user_nudge, max_len=180)
 
-        if self.settings.gemini_enabled:
+        if self.provider != "simulated_fallback":
             try:
                 transcript_so_far = [
                     {"speaker": m["speaker_label"], "message": m["text"]}
@@ -144,11 +198,11 @@ class GeminiOrchestrator:
                     "Respond naturally to the other AI (or open warmly on turn 1), sharing relevant approved interests, "
                     "values, boundaries, or asking about cooperative activities."
                 )
-                out = self._call_gemini_json(system_prompt, user_prompt, max_tokens=1200)
+                out = self._call_model_json(system_prompt, user_prompt, max_tokens=1200)
                 clean_msg, _ = sanitize_text(out.get("message", ""), max_len=380)
                 clean_topic, _ = sanitize_text(out.get("topic", "introduction"), max_len=48)
                 if not clean_msg:
-                    raise RuntimeError("Empty agent message from Gemini.")
+                    raise RuntimeError("The model returned an empty agent message.")
                 return {
                     "message": {
                         "turn": turn_idx + 1,
@@ -160,7 +214,7 @@ class GeminiOrchestrator:
                         "context_fields_used": context_fields,
                         "nudge_applied": bool(clean_nudge),
                     },
-                    "mode": "gemini",
+                    "mode": self.provider,
                     "fallback_reason": None,
                 }
             except Exception as exc:
@@ -193,7 +247,7 @@ class GeminiOrchestrator:
         return {
             "message": msg,
             "mode": "simulated_fallback",
-            "fallback_reason": "GEMINI_API_KEY not configured in .env.",
+            "fallback_reason": "No live AI provider is enabled.",
         }
 
     def _fallback_single_turn(
@@ -277,23 +331,23 @@ class GeminiOrchestrator:
 
         mode = "simulated_fallback"
         fallback_reason: str | None = None
-        if self.settings.gemini_enabled:
+        if self.provider != "simulated_fallback":
             try:
                 rec = self._synthesize_live_recommendation(approved_a, approved_b, agent_msgs)
-                mode = "gemini"
+                mode = self.provider
             except Exception as exc:
                 rec = self._fallback_recommendation(approved_a, approved_b)
                 fallback_reason = str(exc)[:180]
         else:
             rec = self._fallback_recommendation(approved_a, approved_b)
-            fallback_reason = "GEMINI_API_KEY not configured in .env."
+            fallback_reason = "No live AI provider is enabled."
 
         final_messages = list(agent_msgs)
         final_messages.append(
             {
                 "turn": len(final_messages) + 1,
                 "speaker_user_id": "orchestrator",
-                "speaker_label": "Gemini Orchestrator" if mode == "gemini" else "Wingmate Orchestrator (Simulated Fallback)",
+                "speaker_label": "Wingmate Orchestrator" if mode != "simulated_fallback" else "Wingmate Orchestrator (Simulated Fallback)",
                 "avatar_emoji": "🌟",
                 "topic": "decision_gate",
                 "text": "Potential introduction identified. Both humans must independently review and approve before entering Lantern Quay.",
@@ -333,7 +387,7 @@ class GeminiOrchestrator:
                 last_reason = step["fallback_reason"]
 
         finalized = self.finalize_introduction(profile_a, profile_b, messages)
-        if last_mode == "simulated_fallback" and finalized["mode"] != "gemini":
+        if last_mode == "simulated_fallback" and finalized["mode"] == "simulated_fallback":
             finalized["fallback_reason"] = finalized.get("fallback_reason") or last_reason
         return finalized
 
@@ -361,7 +415,7 @@ class GeminiOrchestrator:
             f"<approved_b>{json.dumps(approved_b, ensure_ascii=False)}</approved_b>\n"
             f"<agent_conversation>{json.dumps(messages, ensure_ascii=False)}</agent_conversation>"
         )
-        raw = self._call_gemini_json(system_prompt, user_prompt, max_tokens=2048)
+        raw = self._call_model_json(system_prompt, user_prompt, max_tokens=2048)
         return self._validate_recommendation(raw, approved_a, approved_b)
 
     def _validate_recommendation(
@@ -469,7 +523,7 @@ class GeminiOrchestrator:
     ) -> dict[str, str]:
         """Generate a lighthearted conversation prompt after simultaneous movie reveal."""
         same = movie_a["id"] == movie_b["id"]
-        if self.settings.gemini_enabled:
+        if self.provider != "simulated_fallback":
             try:
                 system_prompt = (
                     "You are a warm Wingmate host at Cosy Cinema. Generate one lighthearted, open-ended "
@@ -482,10 +536,10 @@ class GeminiOrchestrator:
                     f"Player B picked: {movie_b['title']} ({movie_b['genre']})\n"
                     f"Same pick: {same}"
                 )
-                out = self._call_gemini_json(system_prompt, user_prompt, max_tokens=1024)
+                out = self._call_model_json(system_prompt, user_prompt, max_tokens=1024)
                 clean, _ = sanitize_text(out.get("prompt", ""), max_len=240)
                 if clean:
-                    return {"prompt": clean, "source": "gemini"}
+                    return {"prompt": clean, "source": self.provider}
             except Exception:
                 pass
 
@@ -523,7 +577,7 @@ class GeminiOrchestrator:
         except ValueError:
             raise
 
-        if self.settings.gemini_enabled:
+        if self.provider != "simulated_fallback":
             try:
                 system_prompt = (
                     "Convert the user's pasted AI assistant reply into a privacy-safe Wingmate profile draft JSON. "
@@ -536,7 +590,7 @@ class GeminiOrchestrator:
                     "personal_values, communication_preferences, user_defined_boundaries, dealbreakers, "
                     "unknown_or_unconfirmed."
                 )
-                parsed = self._call_gemini_json(
+                parsed = self._call_model_json(
                     system_prompt,
                     f"<pasted_reply>\n{raw_text[:2500]}\n</pasted_reply>",
                     max_tokens=1200,
@@ -559,7 +613,7 @@ class GeminiOrchestrator:
                 ):
                     parsed.setdefault(empty_list_key, [])
                 parsed.setdefault("relationship_intentions", "")
-                return parsed, "gemini"
+                return parsed, self.provider
             except Exception:
                 pass
 
@@ -585,7 +639,7 @@ class GeminiOrchestrator:
         activities = ", ".join((approved.get("preferred_shared_activities") or ["Lantern Quay games"])[:2])
         clean_line, _ = sanitize_text(caller_line, max_len=240)
 
-        if self.settings.gemini_enabled:
+        if self.provider != "simulated_fallback":
             try:
                 system_prompt = (
                     f"You are {callee_name}'s warm, playful AI Wingmate answering a voice call on speaker "
@@ -602,10 +656,10 @@ class GeminiOrchestrator:
                     f"<transcript>{json.dumps((transcript or [])[-6:], ensure_ascii=False)}</transcript>\n"
                     f"<caller_said>{clean_line or '(Just connected — greet them warmly and break the ice!)'}</caller_said>"
                 )
-                out = self._call_gemini_json(system_prompt, user_prompt, max_tokens=1024)
+                out = self._call_model_json(system_prompt, user_prompt, max_tokens=1024)
                 clean_reply, _ = sanitize_text(out.get("reply", ""), max_len=320)
                 if clean_reply:
-                    return {"reply": clean_reply, "source": "gemini"}
+                    return {"reply": clean_reply, "source": self.provider}
             except Exception:
                 pass
 
@@ -627,3 +681,7 @@ class GeminiOrchestrator:
         }
 
 
+
+
+# Keep the original orchestrator import available to callers.
+GeminiOrchestrator = WingmateOrchestrator

@@ -22,14 +22,14 @@ import sys
 
 from wingmate.config import load_settings
 from wingmate.db import WingmateDB
-from wingmate.gemini_orchestrator import GeminiOrchestrator
+from wingmate.gemini_orchestrator import WingmateOrchestrator
 from wingmate.mcp_gateway import MCPGateway
 
 
 def main() -> None:
     settings = load_settings()
     db = WingmateDB(settings.db_path)
-    orchestrator = GeminiOrchestrator(settings)
+    orchestrator = WingmateOrchestrator(settings)
     gateway = MCPGateway(db, orchestrator, settings)
     session_token = os.environ.get("WINGMATE_MCP_TOKEN", "").strip() or None
 

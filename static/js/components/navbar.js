@@ -1,4 +1,5 @@
-import { escapeHtml } from '../state.js';
+import { aiProviderLabel, escapeHtml } from '../state.js';
+import { WINGMATE_WORDMARK } from './brand.js';
 
 const NAV_ITEMS = [
   { id: 'home', label: 'Home' },
@@ -12,28 +13,24 @@ const NAV_ITEMS = [
 export function renderHeader(boot, currentRoute) {
   const activeId = boot.active_user_id;
   const authUser = boot.auth_user;
-  const geminiLive = boot.gemini_configured;
+  const provider = aiProviderLabel(boot.ai_provider);
   const worldUnlocked = Boolean(boot.world_session);
   const incomingInvite =
     boot.world_session?.extra_state?.pending_invite?.invited_to === activeId;
-  const stats = boot.db_stats || { counts: {} };
-
   return `
-    <div class="demo-ribbon">
+    <div class="demo-ribbon quay-ribbon">
       <div class="demo-ribbon-left">
-        <span class="pill-badge ${geminiLive ? 'badge-live' : 'badge-simulated'}">
-          ${geminiLive ? '✨ Gemini Live' : '🧪 Simulated Fallback'}
-        </span>
-        <span class="pill-badge badge-lavender" title="Persisted in SQLite database">
-          🗄️ SQLite (${stats.counts?.users ?? 0} users · ${stats.counts?.agent_conversations ?? 0} chats)
+        <span class="pill-badge ${provider ? 'badge-live' : 'badge-simulated'}">
+          ${provider ? `${provider} configured` : 'Simulated Fallback'}
         </span>
         ${
           authUser
-            ? `<span>Signed in: <strong>${escapeHtml(authUser.display_name)}</strong> (${escapeHtml(authUser.email)})</span>`
+            ? `<span>Signed in as <strong>${escapeHtml(authUser.display_name)}</strong></span>`
             : ''
         }
       </div>
       <div class="demo-ribbon-right">
+        ${authUser?.is_demo ? `
         <span>Quick Switch:</span>
         <div class="persona-switch" role="group" aria-label="Quick Demo Login Switch">
           <button class="persona-btn ${activeId === 'user_a' ? 'active' : ''}" data-switch-user="user_a">
@@ -46,17 +43,17 @@ export function renderHeader(boot, currentRoute) {
         <button class="btn btn-sm btn-outline" id="btn-reset-demo" title="Reset demo conversation and world session">
           Reset Demo
         </button>
+        ` : ''}
         <button class="btn btn-sm btn-danger" id="btn-logout">
           Sign Out
         </button>
       </div>
     </div>
 
-    <header class="topbar">
+    <header class="topbar quay-topbar">
       <div class="topbar-inner">
-        <button class="brand-mark" data-nav="home" aria-label="Wingmate Home">
-          <span class="brand-icon">🏮</span>
-          <span>Wingmate</span>
+        <button class="brand-mark quay-wordmark" data-nav="home" aria-label="Wingmate Home">
+          ${WINGMATE_WORDMARK}
         </button>
         <nav class="nav-links" aria-label="Primary Navigation">
           ${NAV_ITEMS.map((item) => {

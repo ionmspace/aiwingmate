@@ -1,10 +1,11 @@
-"""Server-authoritative game invites and all 8 additional Lantern Quay cooperative mini-games."""
+"""Server-authoritative game invites and Lantern Quay cooperative mini-games."""
 
 from __future__ import annotations
 
 import time
 from typing import Any
 
+from .app_workshop import new_workshop, run_workshop
 from .schemas import sanitize_text
 from .seed_data import LANTERN_QUAY_LOCATIONS
 
@@ -67,10 +68,11 @@ SPRINGS_PROMPTS = [
 
 
 def default_extra_state(user_a_id: str, user_b_id: str) -> dict[str, Any]:
-    """Build initial invite state and default states for all 8 additional mini-games."""
+    """Build initial invite and mini-game states."""
     return {
         "pending_invite": None,
         "mini_games": {
+            "workshop": new_workshop(user_a_id, user_b_id),
             "cafe": {
                 "server_id": user_a_id,
                 "balancer_id": user_b_id,
@@ -259,7 +261,7 @@ def handle_minigame_action(
     action: str,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
-    """Server-authoritative asymmetric cooperative logic for the 8 Lantern Quay mini-games."""
+    """Server-authoritative asymmetric cooperative logic for Lantern Quay."""
     ua = session["user_a_id"]
     ub = session["user_b_id"]
     if actor_id not in (ua, ub):
@@ -269,6 +271,24 @@ def handle_minigame_action(
     mg = extra["mini_games"]
     if game_id not in mg:
         raise ValueError(f"Unknown mini-game: {game_id}")
+
+    if game_id == "workshop":
+        if session["location"] != "workshop":
+            raise ValueError("Visit Lantern Lab together to work on the app.")
+        game = mg[game_id]
+        if action == "new_project":
+            if type(payload.get("version")) is not int or payload["version"] != game["version"] or not game["completed"]:
+                raise ValueError("Finish testing the current app together before starting a new one.")
+            mg[game_id] = new_workshop(game["maker_id"], game["designer_id"], game["version"] + 1)
+        else:
+            was_completed = game["completed"]
+            run_workshop(game, actor_id, action, payload)
+            if game["completed"] and not was_completed:
+                _log_activity(
+                    session, "workshop", "Lantern Lab",
+                    f"Built and tested {game['design']['name']} together.",
+                )
+        return session
 
     if action == "reset":
         mg[game_id] = default_extra_state(ua, ub)["mini_games"][game_id]
