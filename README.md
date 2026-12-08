@@ -68,18 +68,6 @@ The demo starts at `/`. Account creation and sign-in live at `/sign-in`. Email a
 
 Existing members sign in with their original method, then link a provider under **Profile → Sign-in methods**. A new member chooses a nickname and confirms they are 18 or older. Choose the AI for drafting separately in **My AI**. Social sign-in uses short-lived server state, so callbacks must reach the same Wingmate instance in this prototype.
 
-## Deploy to Cloud Run
-
-In Cloud Shell, select the intended Google Cloud project and open the repo folder. The included **Dockerfile** is enough for a source deploy; no custom `cloudbuild.yaml` is required.
-
-```bash
-gcloud run deploy aiwingmate --source . --region asia-southeast1
-```
-
-In Cloud Run, map the selected provider’s key from **Secret Manager** to `OPENAI_API_KEY` or `GEMINI_API_KEY`. Give the runtime service account access to that secret only. After deployment, check `/api/health` for startup and configuration, then run one fictional match to confirm the provider responded.
-
-Cloud Run’s local SQLite data is **not durable** and can differ across instances. Don’t use this demo to store real dating profiles or contact details.
-
 ## Why cooperative play?
 
 Wingmate takes inspiration from research on [cooperative play and social closeness](https://doi.org/10.1145/3116595.3116639). The idea is simple: a shared experience gives people something to talk about. That hasn’t been tested in Wingmate, and the app doesn’t claim to predict attraction or romantic compatibility.
