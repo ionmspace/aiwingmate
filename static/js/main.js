@@ -12,9 +12,11 @@ import { drawBowlingCanvas } from './components/bowling.js';
 import { renderConnections } from './components/connections.js';
 import { renderDiscover } from './components/discover.js';
 import { renderHome } from './components/home.js';
-import { PROFILE_REVIEW_FIELDS, renderMyAi } from './components/my_ai.js';
+import { PROFILE_REVIEW_FIELDS, renderDraftPoint, renderMyAi } from './components/my_ai.js';
 import { renderHeader } from './components/navbar.js';
-import { renderProfile } from './components/profile.js';
+import { readProfileForm, renderProfile, renderProfileSetup } from './components/profile.js';
+import { bindKayak } from './components/kayak.js';
+import { bindTypingRace } from './components/typing_race.js';
 import { renderVirtualWorld } from './components/world_map.js';
 import { getPartnerUserId, showToast, state } from './state.js';
 
@@ -22,14 +24,26 @@ let bowlingAnimFrame = null;
 let pollTimer = null;
 let quayWalk = null;
 let lakeside = null;
+let gameRequestPending = null;
+let wingmateRequestPending = false;
+const QUICK_GAME_SELECTOR = '.typing-race, .kayak-game';
+
+const observeServerClock = (seconds) => typeof seconds === 'number'
+  ? { serverTime: seconds * 1000, observedAt: performance.now() }
+  : null;
 
 async function refreshBootstrap(silent = false) {
+  const quickGameVisit = document.querySelector(QUICK_GAME_SELECTOR) ? state.bootstrap?.world_session : null;
+  const visit = state.bootstrap?.world_session;
   try {
     const next = await apiGet('/api/bootstrap');
     const previous = state.bootstrap;
+    if (silent && (wingmateRequestPending || visit?.date_wingmate !== previous?.world_session?.date_wingmate)) return;
+    if (quickGameVisit && (gameRequestPending || quickGameVisit !== previous.world_session)) return;
+    next.gameClock = observeServerClock(next.server_time);
     state.bootstrap = next;
     if (
-      silent && (quayWalk || lakeside || document.querySelector('.workshop'))
+      silent && (quayWalk || lakeside || quickGameVisit || document.querySelector('.workshop'))
       && previous?.authenticated === next.authenticated
       && previous.active_user_id === next.active_user_id
       && JSON.stringify(previous.world_session) === JSON.stringify(next.world_session)
@@ -41,6 +55,7 @@ async function refreshBootstrap(silent = false) {
 }
 
 function navigate(route) {
+  if (route !== 'my-ai') state.profileImportFromProfile = false;
   state.route = route;
   render();
   window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -81,17 +96,40 @@ function render() {
   else if (state.route === 'world') bodyHtml = renderVirtualWorld(boot);
   else if (state.route === 'connections') bodyHtml = renderConnections(boot);
   else if (state.route === 'profile') bodyHtml = renderProfile(boot);
+  else if (state.route === 'profile-setup') {
+    if (state.profileSetup?.userId !== boot.active_user_id) {
+      state.profileSetup = {
+        userId: boot.active_user_id, step: 0, answers: {},
+        live: Boolean(boot.ai_configured), messages: [], draft: {}, warnings: [],
+        pending: false, error: '', input: '', review: false,
+      };
+    }
+    bodyHtml = renderProfileSetup(boot, state.profileSetup);
+  }
   else bodyHtml = renderHome(boot);
 
   const existingWalk = root.querySelector('#quay-walk');
   const existingLakeside = root.querySelector('#hth-visual');
   const existingWorkshop = root.querySelector('.workshop');
+  const existingRace = root.querySelector('.typing-race');
+  const existingKayak = root.querySelector('.kayak-game');
+  const existingWingmate = root.querySelector('.date-wingmate');
+  if (existingWingmate?.contains(document.activeElement) && document.activeElement.matches('textarea')) {
+    document.activeElement.dataset.wasFocused = 'true';
+  }
+  const wasPaddling = existingKayak?.contains(document.activeElement);
+  const typingInput = existingRace?.querySelector('input');
+  const typingDraft = typingInput ? {
+    race: { visit: existingRace.dataset.visit, player: existingRace.dataset.player, round: existingRace.dataset.round },
+    text: typingInput.value, focused: document.activeElement === typingInput,
+    start: typingInput.selectionStart, end: typingInput.selectionEnd,
+  } : null;
   const previousSocial = root.querySelector('.social-page');
   const heartDrafts = ['hth-reply-input', 'hth-contact-input']
     .map((id) => [id, root.querySelector('#' + id)?.value]);
   const questionsOpen = root.querySelector('.hth-more')?.open;
   root.innerHTML = `
-    ${renderHeader(boot, state.route)}
+    ${renderHeader(boot, state.route === 'profile-setup' ? 'profile' : state.route)}
     <main class="main-container">${bodyHtml}</main>
     <footer class="footer-note">
       Wingmate Hackathon MVP · Inspired by cooperative play research (Depping &amp; Mandryk 2017; Robinson et al. 2020; Fraley &amp; Aron 2004; Aron et al. 2000). Not clinically validated; never claims AI predicts romantic love.
@@ -109,10 +147,94 @@ function render() {
     root.querySelector('.hth-more').open = questionsOpen;
   }
   syncLakeside(heartStage, existingLakeside);
+  bindDateWingmate(root.querySelector('.date-wingmate'), existingWingmate);
   restoreWorkshopDraft(root.querySelector('.workshop'), existingWorkshop);
   restoreSocialDraft(root.querySelector('.social-page'), previousSocial);
+  const typingRace = root.querySelector('.typing-race');
+  if (typingRace) {
+    bindTypingRace(typingRace, typingDraft, (action, fields) =>
+      sendSharedGameAction(typingRace, 'typing', action, { round: Number(typingRace.dataset.round), ...fields }));
+  }
+  const kayak = root.querySelector('.kayak-game');
+  if (kayak) {
+    bindKayak(kayak, existingKayak, wasPaddling, boot.gameClock,
+      (action, fields) => sendSharedGameAction(kayak, 'kayak', action, fields));
+    if (kayak.dataset.visit !== existingKayak?.dataset.visit) {
+      requestAnimationFrame(() => {
+        if (kayak.isConnected) (root.querySelector('.date-wingmate') || kayak).scrollIntoView({ block: 'start' });
+      });
+    }
+  }
   bindEvents();
   syncBowlingCanvas();
+}
+
+async function sendSharedGameAction(panel, gameId, action, fields) {
+  const { visit, player } = panel.dataset;
+  const request = Symbol();
+  gameRequestPending = request;
+  try {
+    const response = await apiPost('/api/world/minigame', { session_id: visit, game_id: gameId, action, ...fields });
+    if (!panel.isConnected || state.bootstrap.active_user_id !== player) return;
+    state.bootstrap.world_session = response.world_session;
+    state.bootstrap.gameClock = observeServerClock(response.server_time);
+    render();
+  } finally {
+    if (gameRequestPending === request) gameRequestPending = null;
+  }
+}
+
+function bindDateWingmate(panel, previous) {
+  if (!panel) return;
+  const { viewer, visit, round } = panel.dataset;
+  const form = panel.querySelector('form');
+  const input = form?.querySelector('textarea');
+  const priorInput = previous?.querySelector('textarea');
+  if (input && priorInput && previous.dataset.viewer === viewer && previous.dataset.visit === visit
+      && previous.dataset.round === round && priorInput.value !== priorInput.defaultValue) {
+    input.value = priorInput.value;
+    if (priorInput.dataset.wasFocused === 'true') {
+      input.focus({ preventScroll: true });
+      input.setSelectionRange(priorInput.selectionStart, priorInput.selectionEnd);
+    }
+  }
+  const share = panel.querySelector('[data-date-wingmate-action="share"]');
+
+  async function send(action, button) {
+    if (wingmateRequestPending) return;
+    wingmateRequestPending = true;
+    button.disabled = true;
+    const text = action === 'share' ? input.defaultValue : input?.value;
+    try {
+      const { date_wingmate: updated } = await apiPost('/api/world/wingmate', {
+        session_id: visit, round_id: round, action, text,
+      });
+      const current = state.bootstrap.world_session;
+      if (state.bootstrap.active_user_id !== viewer || current?.session_id !== visit
+          || current.date_wingmate?.round_id !== round || !updated) return;
+      if (action === 'reply' && input.value === text) input.value = input.defaultValue = updated.reply;
+      state.bootstrap.world_session = { ...current, date_wingmate: updated };
+      render();
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      button.disabled = false;
+      wingmateRequestPending = false;
+    }
+  }
+
+  form?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    send('reply', form.querySelector('button[type="submit"]'));
+  });
+  panel.querySelectorAll('[data-date-wingmate-action]').forEach((button) => {
+    button.addEventListener('click', () => send(button.dataset.dateWingmateAction, button));
+  });
+  if (share) {
+    const syncShare = () => { share.disabled = input.value !== input.defaultValue; };
+    input.addEventListener('input', syncShare);
+    syncShare();
+  }
 }
 
 function restoreSocialDraft(current, previous) {
@@ -247,6 +369,8 @@ function syncBowlingCanvas() {
 function bindAuthEvents() {
   async function enterAccount(response, route = 'home') {
     setAuthSession(response.token, response.user.user_id);
+    state.profileSetup = null;
+    resetMyAiLocalState();
     state.swipedIds = [];
     state.activeConvId = null;
     state.activeHoomanSessionId = null;
@@ -325,8 +449,7 @@ function bindAuthEvents() {
         avatar_emoji,
         age_confirmed,
       });
-      await enterAccount(res, 'my-ai');
-      showToast(`Account created! Welcome to Wingmate, ${res.user.display_name}!`);
+      await enterAccount(res, 'profile-setup');
     } catch (err) {
       if (errBox) {
         errBox.textContent = err.message;
@@ -343,7 +466,7 @@ function bindAuthEvents() {
         display_name: document.getElementById('social-name').value,
         age_confirmed: document.getElementById('social-age').checked,
       });
-      await enterAccount(response, 'my-ai');
+      await enterAccount(response, 'profile-setup');
     } catch (err) {
       document.getElementById('auth-error-box').textContent = err.message;
     } finally {
@@ -395,6 +518,7 @@ function bindEvents() {
       // ignore if session already cleared
     }
     clearAuthSession();
+    state.profileSetup = null;
     state.swipedIds = [];
     state.activeConvId = null;
     state.activeHoomanSessionId = null;
@@ -427,8 +551,7 @@ function bindEvents() {
   });
 
   // My AI handlers
-  document.getElementById('btn-review-mcp-draft')?.addEventListener('click', async (event) => {
-    const button = event.currentTarget;
+  async function reviewIncomingProfileDraft(button) {
     const userId = state.bootstrap.active_user_id;
     button.disabled = true;
     try {
@@ -461,6 +584,10 @@ function bindEvents() {
     } finally {
       button.disabled = false;
     }
+  }
+
+  document.getElementById('btn-review-mcp-draft')?.addEventListener('click', (event) => {
+    reviewIncomingProfileDraft(event.currentTarget);
   });
 
   document.getElementById('btn-exit-mcp-review')?.addEventListener('click', () => {
@@ -514,21 +641,29 @@ function bindEvents() {
 
   document.querySelectorAll('[data-pick-ai]').forEach((el) => {
     el.addEventListener('click', () => {
+      if (state.myAiProvider !== el.dataset.pickAi) state.myAiDraft = null;
       state.myAiProvider = el.dataset.pickAi;
-      state.myAiStep = 'choose_path';
+      state.myAiStep = 'import';
       render();
+      document.getElementById('btn-copy-prompt')?.focus({ preventScroll: true });
     });
   });
 
   document.getElementById('btn-copy-prompt')?.addEventListener('click', async () => {
-    const text = state.bootstrap.portable_prompt;
-    const provName =
-      (state.bootstrap.providers || []).find((p) => p.id === state.myAiProvider)?.name || 'your AI';
+    const prompt = document.getElementById('portable-prompt-box');
+    const status = document.getElementById('myai-copy-status');
+    const provider = (state.bootstrap.providers || []).find((p) => p.id === state.myAiProvider);
+    const name = provider?.id === 'other' ? 'your assistant' : provider?.name || 'your AI';
     try {
-      await navigator.clipboard.writeText(text);
-      showToast(`Prompt copied! Paste it into ${provName}.`);
+      await navigator.clipboard.writeText(prompt.textContent);
+      status.textContent = `Copied. Paste it into ${name}, then bring the reply back here.`;
     } catch {
-      showToast('Select and copy the prompt box directly.');
+      prompt.closest('details').open = true;
+      const range = document.createRange();
+      range.selectNodeContents(prompt);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+      status.textContent = 'Prompt selected. Press Ctrl+C or Command+C to copy.';
     }
   });
 
@@ -548,63 +683,74 @@ function bindEvents() {
         `Deal-breakers: (left blank)`;
       box.value = sample;
       state.myAiRawPaste = sample;
-      showToast('Example reply loaded — click "Review draft fields" to edit and approve each field.');
+      box.focus();
     }
   });
 
-  document.getElementById('btn-parse-reply')?.addEventListener('click', async () => {
-    const rawText = document.getElementById('import-reply-input')?.value || '';
+  document.getElementById('myai-paste-form')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const button = document.getElementById('btn-parse-reply');
+    const error = document.getElementById('myai-paste-error');
+    const rawText = document.getElementById('import-reply-input').value.trim();
+    const userId = state.bootstrap.active_user_id;
+    const provider = state.myAiProvider;
+    if (!rawText || button.disabled) return;
     state.myAiRawPaste = rawText;
     const ageOk = Boolean(document.getElementById('myai-age-18')?.checked ?? true);
+    button.disabled = true;
+    button.textContent = 'Preparing your draft…';
+    error.hidden = true;
     try {
-      showToast('Organizing your draft (nothing is shared yet)...');
       const res = await apiPost('/api/profile/parse', {
         raw_text: rawText,
         age_eligibility_confirmed: ageOk,
       });
+      if (state.bootstrap.active_user_id !== userId || state.route !== 'my-ai'
+          || state.myAiStep !== 'import' || state.myAiProvider !== provider || !button.isConnected) return;
+      const existing = state.bootstrap.profile || {};
+      const approvedFields = {};
+      for (const { key } of PROFILE_REVIEW_FIELDS) {
+        if (res.profile[key]?.length || !existing[key]?.length) continue;
+        res.profile[key] = existing[key];
+        approvedFields[key] = existing.information_provenance?.[key] === 'approved'
+          && Boolean(existing.sharing_permissions?.fields?.[key]);
+      }
       state.myAiDraft = {
         profile: res.profile,
         warnings: res.warnings || [],
-        approvedFields: {}, // Every newly parsed field starts unchecked until explicitly approved
+        approvedFields,
         isFreshImport: true,
       };
       render();
-      showToast('Draft ready below! Edit anything and check each field you want to share.');
+      const review = document.getElementById('draft-chat-review');
+      review?.focus();
     } catch (err) {
-      showToast(err.message);
+      error.textContent = err.message;
+      error.hidden = false;
+    } finally {
+      button.disabled = false;
+      button.textContent = 'Review my draft';
     }
   });
 
-  document.getElementById('btn-edit-current-profile')?.addEventListener('click', () => {
-    const existing = structuredClone(state.bootstrap.profile || {});
-    const prov = existing.information_provenance || {};
-    const fields = existing.sharing_permissions?.fields || {};
-    const approvedFields = {};
-    for (const f of PROFILE_REVIEW_FIELDS) {
-      const val = existing[f.key];
-      const hasVal = Array.isArray(val) ? val.length > 0 : Boolean(String(val || '').trim());
-      approvedFields[f.key] = hasVal && prov[f.key] === 'approved' && Boolean(fields[f.key]);
-    }
-    state.myAiDraft = {
-      profile: existing,
-      warnings: [],
-      approvedFields,
-      isFreshImport: false,
-    };
-    render();
-  });
+  const draftForm = document.getElementById('friendly-profile-form');
+  const readDraftField = (field) => {
+    const card = draftForm.querySelector(`[data-field-card="${field.key}"]`);
+    const values = Array.from(card.querySelectorAll('[data-myai-value]'), (input) => input.value.trim()).filter(Boolean);
+    return field.type === 'list' ? values : (values[0] || '');
+  };
 
   const syncMyAiFieldVisuals = () => {
     if (!state.myAiDraft) return;
     let filledCount = 0;
     let approvedCount = 0;
     for (const f of PROFILE_REVIEW_FIELDS) {
-      const inputEl = document.querySelector(`[data-myai-input="${f.key}"]`);
       const chkEl = document.querySelector(`[data-myai-approve="${f.key}"]`);
       const badgeEl = document.querySelector(`[data-field-badge="${f.key}"]`);
       const cardEl = document.querySelector(`[data-field-card="${f.key}"]`);
-      const raw = (inputEl?.value || '').trim();
-      const hasVal = Boolean(raw);
+      const value = readDraftField(f);
+      state.myAiDraft.profile[f.key] = value;
+      const hasVal = value.length > 0;
       if (chkEl) {
         chkEl.disabled = !hasVal;
         if (!hasVal) {
@@ -628,20 +774,59 @@ function bindEvents() {
     }
   };
 
-  document.querySelectorAll('[data-myai-input]').forEach((el) => {
-    el.addEventListener('input', () => {
-      if (!state.myAiDraft) return;
-      const key = el.dataset.myaiInput;
-      const type = el.dataset.fieldType;
-      state.myAiDraft.profile[key] =
-        type === 'list'
-          ? el.value
-              .split(',')
-              .map((s) => s.trim())
-              .filter(Boolean)
-          : el.value;
+  draftForm?.addEventListener('input', (event) => {
+    const input = event.target;
+    if (!input.matches('[data-myai-value]')) return;
+    const point = input.closest('[data-myai-point]');
+    if (point) point.querySelector('.myai-point-text').textContent = input.value.trim();
+    syncMyAiFieldVisuals();
+  });
+
+  draftForm?.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-myai-add], [data-myai-edit], [data-myai-remove]');
+    if (!button) return;
+    const card = button.closest('[data-field-card]');
+    const addButton = card.querySelector('[data-myai-add]');
+    if (button === addButton) {
+      const field = PROFILE_REVIEW_FIELDS.find(({ key }) => key === card.dataset.fieldCard);
+      const list = card.querySelector('.myai-draft-points');
+      list.insertAdjacentHTML('beforeend', renderDraftPoint(field.label));
+      if (field.type === 'text') addButton.hidden = true;
+      list.lastElementChild.querySelector('[data-myai-edit]').click();
+      return;
+    }
+
+    const point = button.closest('[data-myai-point]');
+    const editor = point.querySelector('[data-myai-value]');
+    if (button.matches('[data-myai-remove]')) {
+      const next = point.nextElementSibling || point.previousElementSibling;
+      point.remove();
+      addButton.hidden = false;
       syncMyAiFieldVisuals();
-    });
+      (next?.querySelector('[data-myai-edit]') || addButton).focus();
+      return;
+    }
+
+    const editing = editor.hidden;
+    if (!editing && !editor.value.trim()) {
+      point.querySelector('[data-myai-remove]').click();
+      return;
+    }
+    editor.hidden = !editing;
+    point.querySelector('.myai-point-text').hidden = editing;
+    const label = editing ? 'Done editing point' : 'Edit point';
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    button.firstElementChild.textContent = editing ? '✓' : '✎';
+    (editing ? editor : button).focus();
+  });
+
+  draftForm?.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+    const point = event.target.closest('[data-myai-point]');
+    if (!point || !event.target.matches('[data-myai-value]')) return;
+    event.preventDefault();
+    point.querySelector('[data-myai-edit]').click();
   });
 
   document.querySelectorAll('[data-myai-approve]').forEach((el) => {
@@ -668,7 +853,7 @@ function bindEvents() {
     });
   });
 
-  document.getElementById('friendly-profile-form')?.addEventListener('submit', async (e) => {
+  draftForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const draftId = state.myAiDraft?.draftId;
     const userId = state.bootstrap.active_user_id;
@@ -684,30 +869,17 @@ function bindEvents() {
       allow_virtual_world: cur.sharing_permissions?.allow_virtual_world ?? true,
       fields: { ...(cur.sharing_permissions?.fields || {}) },
     };
-    const socialStarter = state.bootstrap.profile?.source_provider === 'social_account';
-
-    let approvedTotal = 0;
     const savedApprovedMap = {};
 
     for (const field of PROFILE_REVIEW_FIELDS) {
-      const inputEl = document.querySelector(`[data-myai-input="${field.key}"]`);
-      const chkEl = document.querySelector(`[data-myai-approve="${field.key}"]`);
-      const rawVal = inputEl?.value || '';
-      if (field.type === 'list') {
-        cur[field.key] = rawVal
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean);
-      } else {
-        cur[field.key] = rawVal.trim();
-      }
-      const hasVal = Array.isArray(cur[field.key]) ? cur[field.key].length > 0 : Boolean(cur[field.key]);
+      const chkEl = draftForm.querySelector(`[data-myai-approve="${field.key}"]`);
+      cur[field.key] = readDraftField(field);
+      const hasVal = cur[field.key].length > 0;
       const isApproved = hasVal && Boolean(chkEl?.checked);
       savedApprovedMap[field.key] = isApproved;
       if (isApproved) {
         cur.information_provenance[field.key] = 'approved';
         cur.sharing_permissions.fields[field.key] = true;
-        approvedTotal += 1;
       } else if (hasVal) {
         cur.information_provenance[field.key] = 'explicit';
         cur.sharing_permissions.fields[field.key] = false;
@@ -718,14 +890,13 @@ function bindEvents() {
     }
 
     try {
-      if (socialStarter && approvedTotal > 0) {
-        cur.sharing_permissions.allow_matchmaking = true;
-        cur.sharing_permissions.allow_agent_conversations = true;
-        cur.sharing_permissions.allow_virtual_world = true;
-      }
-      if (socialStarter && approvedTotal === 0) cur.source_provider = 'social_account';
       const res = await apiPost('/api/profile/import', { profile: cur, draft_id: draftId });
       if (state.bootstrap.active_user_id !== userId) return;
+      if (state.profileImportFromProfile) {
+        state.profileImportFromProfile = false;
+        state.profileSetup = null;
+        state.route = 'profile';
+      }
       if (draftId) state.myAiStep = 'start';
       state.myAiDraft = draftId ? null : {
         profile: res.profile,
@@ -735,9 +906,9 @@ function bindEvents() {
       };
       await refreshBootstrap();
       showToast(
-        approvedTotal > 0
-          ? `Saved! ${approvedTotal} approved ${approvedTotal === 1 ? 'field is' : 'fields are'} now shared with Wingmate.`
-          : 'Saved privately. No fields are approved for sharing yet.'
+        cur.sharing_permissions.allow_matchmaking && cur.sharing_permissions.allow_agent_conversations
+          ? 'Profile saved with your sharing choices.'
+          : 'Profile saved. You can turn on introductions in Profile whenever you’re ready.'
       );
     } catch (err) {
       showToast(err.message);
@@ -1587,46 +1758,118 @@ function bindEvents() {
     });
   });
 
-  // Profile editor handlers
-  document.getElementById('profile-editor-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const cur = structuredClone(state.bootstrap.profile || {});
-    cur.display_name = document.getElementById('prof-display-name')?.value || '';
-    cur.relationship_intentions = document.getElementById('prof-intentions')?.value || '';
-    cur.age_eligibility_confirmed = true;
-    cur.sharing_permissions = cur.sharing_permissions || { fields: {} };
-    cur.sharing_permissions.allow_matchmaking = Boolean(
-      document.getElementById('prof-allow-matchmaking')?.checked
-    );
-    cur.sharing_permissions.allow_agent_conversations = Boolean(
-      document.getElementById('prof-allow-agents')?.checked
-    );
-    cur.information_provenance = cur.information_provenance || {};
+  document.querySelector('[data-profile-import]')?.addEventListener('click', () => {
+    resetMyAiLocalState();
+    state.profileImportFromProfile = true;
+    state.myAiStep = 'choose_ai';
+    navigate('my-ai');
+  });
 
-    document.querySelectorAll('[data-profile-field]').forEach((input) => {
-      const k = input.dataset.profileField;
-      cur[k] = input.value
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-    });
+  document.querySelector('[data-profile-draft-review]')?.addEventListener('click', (event) => {
+    resetMyAiLocalState();
+    state.profileImportFromProfile = true;
+    navigate('my-ai');
+    reviewIncomingProfileDraft(event.currentTarget);
+  });
 
-    document.querySelectorAll('[data-share-field]').forEach((chk) => {
-      const k = chk.dataset.shareField;
-      cur.sharing_permissions.fields[k] = chk.checked;
-      cur.information_provenance[k] = chk.checked ? 'approved' : 'explicit';
-    });
-    cur.information_provenance.display_name = 'approved';
-    cur.sharing_permissions.fields.display_name = true;
-    cur.information_provenance.relationship_intentions = 'approved';
-    cur.sharing_permissions.fields.relationship_intentions = true;
+  const showNextProfileQuestion = (direction) => {
+    state.profileSetup.step += direction;
+    render();
+    const next = document.getElementById('profile-chat-answer') || document.getElementById('profile-setup-review');
+    next?.focus({ preventScroll: true });
+  };
+  document.getElementById('profile-chat-form')?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const answer = document.getElementById('profile-chat-answer').value.trim();
+    if (!answer) return;
+    state.profileSetup.answers[event.currentTarget.dataset.field] = answer;
+    showNextProfileQuestion(1);
+  });
+  document.querySelector('[data-profile-skip]')?.addEventListener('click', (event) => {
+    delete state.profileSetup.answers[event.currentTarget.dataset.profileSkip];
+    showNextProfileQuestion(1);
+  });
+  document.querySelector('[data-profile-back]')?.addEventListener('click', () => {
+    if (state.profileSetup.live) {
+      state.profileSetup.review = false;
+      render();
+      return;
+    }
+    showNextProfileQuestion(-1);
+  });
 
+  document.getElementById('profile-live-form')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const setup = state.profileSetup;
+    const answer = document.getElementById('profile-chat-answer').value.trim();
+    if (setup.pending || !answer) return;
+    setup.pending = true;
+    setup.error = '';
+    setup.input = answer;
+    const messages = [...setup.messages, { role: 'user', text: answer }];
+    render();
     try {
-      await apiPost('/api/profile/import', { profile: cur });
+      const result = await apiPost('/api/profile/chat', { messages });
+      setup.messages = [...messages, { role: 'assistant', text: result.reply }];
+      setup.draft = result.draft;
+      setup.warnings = [...new Set([...setup.warnings, ...result.warnings])];
+      setup.input = '';
+    } catch (err) {
+      setup.error = err.message;
+    } finally {
+      setup.pending = false;
+      if (state.profileSetup === setup && state.route === 'profile-setup') {
+        render();
+        const input = document.getElementById('profile-chat-answer');
+        if (input) input.focus();
+        else document.querySelector('[data-profile-review]')?.focus();
+      }
+    }
+  });
+
+  document.querySelector('[data-profile-review]')?.addEventListener('click', () => {
+    state.profileSetup.review = true;
+    render();
+    document.getElementById('profile-setup-review')?.focus();
+  });
+
+  document.querySelector('[data-profile-use-guided]')?.addEventListener('click', () => {
+    const setup = state.profileSetup;
+    const answer = document.getElementById('profile-chat-answer')?.value.trim() || setup.input;
+    for (const [key, field] of Object.entries(setup.draft)) {
+      setup.answers[key] = Array.isArray(field) ? field.join(', ') : field;
+    }
+    if (answer && !setup.messages.length) {
+      // The opening live question is also the first guided question.
+      setup.answers.preferred_shared_activities = answer;
+    } else if (answer) {
+      // A free-form follow-up may belong under a different profile field.
+      setup.guidedNote = answer;
+    }
+    setup.live = false;
+    render();
+    document.getElementById('profile-chat-answer')?.focus();
+  });
+
+  document.getElementById('profile-editor-form')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button[type="submit"]');
+    if (button.disabled) return;
+    const userId = state.bootstrap.active_user_id;
+    button.disabled = true;
+    try {
+      const { warnings } = await apiPost('/api/profile/import', { profile: readProfileForm(form, state.bootstrap) });
+      if (state.bootstrap.active_user_id !== userId) return;
+      state.profileSetup = null;
+      state.route = 'profile';
       await refreshBootstrap();
-      showToast('Profile and sharing permissions updated.');
+      window.scrollTo(0, 0);
+      showToast(warnings?.length ? warnings.join(' ') : 'Profile saved.');
     } catch (err) {
       showToast(err.message);
+    } finally {
+      button.disabled = false;
     }
   });
 
@@ -1639,6 +1882,7 @@ function bindEvents() {
   document.getElementById('btn-delete-profile')?.addEventListener('click', async () => {
     const isDemo = Boolean(state.bootstrap?.auth_user?.is_demo);
     await apiPost('/api/profile/delete');
+    state.profileSetup = null;
     if (!isDemo) {
       clearAuthSession();
     }
@@ -1646,7 +1890,7 @@ function bindEvents() {
     showToast(
       isDemo
         ? 'Demo profile reset cleanly.'
-        : 'Account and profile data permanently deleted from SQLite.'
+        : 'Account and profile data deleted.'
     );
   });
 }
@@ -1846,6 +2090,7 @@ function speakAiLine(text) {
 }
 
 function resetMyAiLocalState() {
+  state.profileImportFromProfile = false;
   state.myAiStep = 'start';
   state.myAiProvider = null;
   state.myAiRawPaste = '';
@@ -1943,8 +2188,15 @@ async function init() {
   await refreshBootstrap();
   if (signIn === 'link-failed') showToast('Couldn’t link that provider. Choose the account with your Wingmate email.');
   if (signIn === 'link-cancelled') showToast('Account linking cancelled.');
+  let pollTick = 0;
   pollTimer = setInterval(() => {
+    pollTick = (pollTick + 1) % 4;
     if (!state.bootstrap?.authenticated) return;
+    if (state.route === 'world' && document.querySelector(QUICK_GAME_SELECTOR)) {
+      if (!gameRequestPending) refreshBootstrap(true);
+      return;
+    }
+    if (pollTick !== 0) return;
     const activeEl = document.activeElement?.tagName;
     if (activeEl === 'INPUT' || activeEl === 'TEXTAREA') return;
     if (state.route === 'world' || state.route === 'discover' || state.route === 'connections') {
@@ -1954,7 +2206,7 @@ async function init() {
       if (state.route === 'world' && document.querySelector('.quay-spot:hover, .quay-spot:focus, .quay-activity:focus-within')) return;
       refreshBootstrap(true);
     }
-  }, 4000);
+  }, 1000);
 }
 
 init();

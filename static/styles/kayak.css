@@ -1,0 +1,284 @@
+.kayak-game {
+  max-width: 880px;
+  margin: 18px auto 0;
+  scroll-margin-top: 12px;
+  padding: clamp(15px, 4vw, 30px);
+  border: 1px solid #507a76;
+  border-radius: 24px;
+  background: #142b31;
+  color: #faf0dc;
+}
+
+.kayak-header h2 {
+  margin: 0 0 6px;
+  font: 400 clamp(2.5rem, 6vw, 4rem)/1 "Instrument Serif", Georgia, serif;
+  color: #ffe2a7;
+}
+
+.kayak-header p {
+  margin: 0 0 20px;
+  color: #e7f0e3;
+}
+
+.kayak-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(210px, 0.8fr);
+  align-items: start;
+  gap: clamp(14px, 3vw, 24px);
+}
+
+.kayak-course {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  height: clamp(270px, 48vw, 430px);
+  border: 1px solid #50817e;
+  border-radius: 17px;
+  background: radial-gradient(ellipse at 50% 0%, #5a9a9b, #2a606b 65%, #183f53);
+}
+
+.kayak-water {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse at 40% 53%, #8fd0bf6b 0 8%, transparent 12%) 0 0 / 47px 33px,
+    radial-gradient(ellipse at 62% 22%, #f0dc9950 0 6%, transparent 10%) 3px 2px / 37px 51px;
+  animation: kayak-current 7s linear infinite;
+}
+
+.kayak-course::before,
+.kayak-course::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 18%;
+  border-radius: 0 48% 55% 0;
+  background:
+    radial-gradient(circle at 55% 65%, #496f5d 0 17%, transparent 19%) 7px 9px / 39px 53px,
+    radial-gradient(circle at 20% 15%, #5e8673 0 11%, transparent 13%) 0 0 / 23px 39px,
+    radial-gradient(ellipse at 25% 30%, #4d7564, #274941 68%);
+  border-right: 3px solid #6e9d8888;
+  z-index: 1;
+}
+
+.kayak-course::after {
+  inset: 0 0 0 auto;
+  transform: scaleX(-1);
+}
+
+.kayak-dock {
+  position: absolute;
+  inset: 0 auto auto 43%;
+  width: 14%;
+  height: 13%;
+  border: 3px solid #577766;
+  border-top: 0;
+  border-radius: 0 0 5px 5px;
+  background: repeating-linear-gradient(0deg, #8b6447 0 7px, #ae8461 7px 9px);
+}
+
+.kayak-gate,
+.kayak-boat {
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  transform: translate(-50%, -50%);
+}
+
+.kayak-gate {
+  z-index: 2;
+  display: flex;
+  justify-content: space-between;
+  width: 18%;
+  border-bottom: 2px dashed #ffe5b280;
+}
+
+.kayak-gate span {
+  width: 11px;
+  height: 11px;
+  border-radius: 5px;
+  background: #dfb97b;
+  box-shadow: 0 0 8px 2px #e9b76870;
+}
+
+.kayak-gate.is-next span {
+  background: #fff1ad;
+  box-shadow: 0 0 15px 6px #ffc665b0;
+}
+
+.kayak-gate.is-passed {
+  opacity: 0.34;
+}
+
+.kayak-boat {
+  z-index: 3;
+  width: 22px;
+  height: 55px;
+  transform: translate(-50%, -50%) rotate(var(--heading));
+  transition: left 520ms ease-out, top 520ms ease-out, transform 520ms ease-out;
+}
+
+.kayak-hull {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-evenly;
+  border: 2px solid #ffca8a;
+  border-radius: 70% 70% 62% 62%;
+  background: #b5754d;
+  box-shadow: 2px 2px 5px #152f38b0;
+}
+
+.kayak-hull i {
+  width: 10px;
+  height: 12px;
+  border-radius: 50%;
+  background: #34605e;
+  border-top: 4px solid #f3cfac;
+}
+
+.kayak-hull i + i {
+  background: #814e54;
+}
+
+.kayak-oar {
+  position: absolute;
+  top: 48%;
+  width: 27px;
+  height: 3px;
+  border-radius: 3px;
+  background: #ffe2a9;
+}
+
+.kayak-oar::after {
+  content: "";
+  position: absolute;
+  top: -2px;
+  width: 10px;
+  height: 7px;
+  border-radius: 5px;
+  background: #f9b966;
+}
+
+.kayak-oar-left {
+  right: 70%;
+  top: 32%;
+  transform: rotate(-12deg);
+  transform-origin: right center;
+}
+
+.kayak-oar-right {
+  left: 70%;
+  transform: rotate(12deg);
+  transform-origin: left center;
+}
+
+.kayak-oar-right::after {
+  right: 0;
+}
+
+.kayak-wake {
+  position: absolute;
+  inset: 60% -6px -27px;
+  border: 2px solid #d9f2ee88;
+  border-top: 0;
+  border-radius: 0 0 50% 50%;
+  opacity: 0.45;
+  transform-origin: top center;
+  mask-image: linear-gradient(transparent, #000 40%, transparent);
+}
+
+.kayak-controls {
+  display: grid;
+  gap: 13px;
+}
+
+.kayak-roles {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kayak-roles li,
+.kayak-status {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 11px;
+  border: 1px solid #547b76;
+  border-radius: 11px;
+  background: #213b40;
+  overflow-wrap: anywhere;
+}
+
+.kayak-roles .is-yours {
+  border-color: #c9ac73;
+}
+
+.kayak-roles span,
+.kayak-status p + p {
+  color: #d5e8dc;
+  font-size: 0.9rem;
+}
+
+.kayak-status p {
+  margin: 0;
+}
+
+.kayak-timer {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.kayak-clock-value {
+  color: #ffe2a7;
+  font-size: 1.5rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.kayak-clock-value.is-low {
+  color: #ffb98c;
+}
+
+.kayak-progress {
+  display: grid;
+  gap: 5px;
+  font-size: 0.88rem;
+}
+
+.kayak-progress progress {
+  width: 100%;
+  accent-color: #efd098;
+}
+
+.kayak-controls .btn-primary {
+  color: #192d2e;
+  border-color: #f4d69d;
+  background: #f4d69d;
+}
+
+.kayak-controls button[aria-disabled="true"] {
+  opacity: 0.75;
+}
+
+@keyframes kayak-current {
+  to { background-position: 0 33px, 3px 53px; }
+}
+
+@media (max-width: 680px) {
+  .kayak-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kayak-water { animation: none; }
+  .kayak-boat { transition: none; }
+}

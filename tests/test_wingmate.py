@@ -214,6 +214,266 @@ class WingmateTests(unittest.TestCase):
         finally:
             app.db.close()
 
+    def test_typing_race_requires_two_players_and_records_both_finishes(self) -> None:
+        app = WingmateApp(self.settings)
+        handler = make_handler(app)
+        try:
+            headers = {}
+            for player in ("user_a", "user_b"):
+                status, login = self._invoke_handler(
+                    handler, "POST", "/api/auth/demo-login", {"user_id": player},
+                )
+                self.assertEqual(status, 200)
+                headers[player] = {"Authorization": f"Bearer {login['token']}"}
+            status, match = self._invoke_handler(
+                handler, "POST", "/api/matchmaking/start",
+                {"candidate_user_id": "user_b", "max_turns": 2}, headers=headers["user_a"],
+            )
+            self.assertEqual(status, 200)
+            for player in headers:
+                app.db.set_introduction_approval(match["introduction"]["intro_id"], player, "approved")
+            world = app.db.get_active_world_for_user("user_a")
+
+            def invite(player, action):
+                return self._invoke_handler(
+                    handler, "POST", "/api/world/invite",
+                    {"session_id": world["session_id"], "action": action, "location_id": "typing"},
+                    headers=headers[player],
+                )[0]
+
+            def race(player, action, expected=200, **fields):
+                status, response = self._invoke_handler(
+                    handler, "POST", "/api/world/minigame",
+                    {"session_id": world["session_id"], "game_id": "typing",
+                     "action": action, "round": 1, **fields}, headers=headers[player],
+                )
+                self.assertEqual(status, expected, response)
+                return response.get("world_session")
+
+            self.assertEqual(invite("user_a", "send"), 200)
+            self.assertEqual(invite("user_b", "accept"), 200)
+            race("user_a", "ready", expected=403, actor_user_id="user_b")
+            with patch("wingmate.mini_games.time.time", return_value=100):
+                race("user_a", "ready")
+                race("user_a", "ready")
+                ready = race("user_b", "ready")["extra_state"]["mini_games"]["typing"]
+                self.assertEqual(ready["starts_at"], 104)
+                race("user_a", "finish", expected=400, text=ready["passage"])
+            with patch("wingmate.mini_games.time.time", return_value=109):
+                race("user_b", "finish", expected=400, text="wrong line")
+                first = race("user_b", "finish", text=ready["passage"])
+                self.assertEqual(first["extra_state"]["mini_games"]["typing"]["winner"], "user_b")
+                self.assertEqual(first["completed_activities"], [])
+                race("user_b", "next_round", expected=400)
+            with patch("wingmate.mini_games.time.time", return_value=112):
+                race("user_a", "finish", text=ready["passage"])
+                final = race("user_a", "finish", text=ready["passage"])
+                self.assertEqual([activity["type"] for activity in final["completed_activities"]], ["typing"])
+                self.assertEqual(final["extra_state"]["mini_games"]["typing"]["finishes"], {"user_b": 5, "user_a": 8})
+            rematch = race("user_b", "next_round")["extra_state"]["mini_games"]["typing"]
+            self.assertEqual(rematch["round"], 2)
+            self.assertNotEqual(rematch["passage"], ready["passage"])
+            race("user_a", "ready", expected=400)
+        finally:
+            app.db.close()
+
+    def test_date_wingmates_cross_nudges_and_keep_replies_private_until_shared(self) -> None:
+        temporary_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_dir.cleanup)
+        app = WingmateApp(_make_settings(temporary_dir.name))
+        self.addCleanup(app.db.close)
+        handler = make_handler(app)
+        headers = {}
+        for player in ("user_a", "user_b"):
+            status, login = self._invoke_handler(handler, "POST", "/api/auth/demo-login", {"user_id": player})
+            self.assertEqual(status, 200)
+            headers[player] = {"Authorization": f"Bearer {login['token']}"}
+        status, match = self._invoke_handler(
+            handler, "POST", "/api/matchmaking/start",
+            {"candidate_user_id": "user_b", "max_turns": 2}, headers=headers["user_a"],
+        )
+        self.assertEqual(status, 200)
+        for player in headers:
+            app.db.set_introduction_approval(match["introduction"]["intro_id"], player, "approved")
+        session_id = app.db.get_active_world_for_user("user_a")["session_id"]
+
+        def post(player, path, expected=200, **fields):
+            status, body = self._invoke_handler(
+                handler, "POST", "/api/world/" + path, {"session_id": session_id, **fields},
+                headers=headers.get(player),
+            )
+            self.assertEqual(status, expected, body)
+            return body
+
+        def view(player):
+            status, body = self._invoke_handler(handler, "GET", "/api/bootstrap", headers=headers[player])
+            self.assertEqual(status, 200)
+            self.assertNotIn("date_wingmates", body["world_session"]["extra_state"])
+            return body["world_session"]["date_wingmate"]
+
+        post("user_a", "invite", action="send", location_id="kayak")
+        post("user_b", "invite", action="accept")
+        round_id = view("user_a")["round_id"]
+
+        def wingmate(player, action, expected=200, **fields):
+            return post(player, "wingmate", expected, round_id=round_id, action=action, **fields)
+
+        wingmate("anonymous", "nudge", 401)
+        wingmate("user_a", "reply", 400, text="Too early")
+        wingmate("user_a", "nudge", actor_user_id="user_b")
+        wingmate("user_a", "nudge")
+        self.assertTrue(view("user_a")["nudge_sent"])
+        self.assertIsNone(view("user_a")["nudge"])
+        self.assertIn("taking turns", view("user_b")["nudge"])
+        self.assertFalse(view("user_b")["nudge_sent"])
+        for player in headers:
+            post(player, "minigame", game_id="kayak", action="ready", trip=1)
+        deadline = app.db.get_world_session(session_id)["extra_state"]["mini_games"]["kayak"]["deadline_at"]
+        with patch("wingmate.date_wingmates.kayak_has_timed_out", return_value=True):
+            self.assertTrue(view("user_a")["finished"])
+            self.assertIsNone(view("user_b")["nudge"])
+            wingmate("user_b", "nudge", 400)
+            wingmate("user_a", "reply", text="I liked it better when we took turns.")
+            self.assertEqual(view("user_b")["partner_shared_reply"], "")
+            self.assertEqual(view("user_b")["reply"], "")
+            wingmate("user_a", "share", 400, text="Different text")
+            wingmate("user_a", "share", text=view("user_a")["reply"])
+            self.assertEqual(view("user_b")["partner_shared_reply"], "I liked it better when we took turns.")
+            wingmate("user_a", "reply", text="This thought is still private.")
+            self.assertEqual(view("user_b")["partner_shared_reply"], "I liked it better when we took turns.")
+        with patch("wingmate.mini_games.time.time", return_value=deadline):
+            post("user_b", "minigame", game_id="kayak", action="new_trip", trip=1)
+        self.assertNotEqual(view("user_a")["round_id"], round_id)
+        self.assertEqual(view("user_b")["partner_shared_reply"], "")
+        wingmate("user_a", "nudge", 400)
+        post("user_a", "navigate", location="heart_to_heart")
+        self.assertIsNone(view("user_a"))
+
+    def test_kayak_course_requires_both_paddlers_and_logs_one_completion(self) -> None:
+        world = {"user_a_id": "user_a", "user_b_id": "user_b", "location": "quay"}
+        with self.assertRaises(ValueError):
+            handle_minigame_action(world, "user_a", "kayak", "paddle", {"trip": 1, "stroke": 1})
+        world["extra_state"]["mini_games"].pop("kayak")
+        handle_game_invite(world, "user_a", "send", "kayak")
+        handle_game_invite(world, "user_b", "accept")
+        game = world["extra_state"]["mini_games"]["kayak"]
+
+        def stroke(side, count=None, trip=1):
+            player = "user_a" if side == "left" else "user_b"
+            return handle_minigame_action(
+                world, player, "kayak", "paddle",
+                {"trip": trip, "stroke": game["strokes"][side] + 1 if count is None else count},
+            )
+
+        def ready(player, trip=1):
+            return handle_minigame_action(world, player, "kayak", "ready", {"trip": trip})
+
+        ready("user_a")
+        ready("user_a")
+        self.assertEqual(game["ready_sides"], ["left"])
+        self.assertIsNone(game["deadline_at"])
+        with self.assertRaisesRegex(ValueError, "Both paddlers"):
+            stroke("left")
+        ready("user_b")
+        deadline = game["deadline_at"]
+        self.assertEqual(deadline - game["started_at"], 60)
+        ready("user_b")
+        self.assertEqual(game["deadline_at"], deadline)
+
+        with self.assertRaises(ValueError):
+            stroke("left", count=2)
+        with self.assertRaises(PermissionError):
+            handle_minigame_action(world, "visitor", "kayak", "paddle", {"trip": 1, "stroke": 1})
+        stroke("left")
+        first_glide = (game["distance"], game["offset"], game["heading"])
+        self.assertGreater(game["distance"], 0)
+        self.assertGreater(game["offset"], 0)
+        self.assertLess(game["offset"], 1)
+        stroke("left", count=1)
+        self.assertEqual((game["distance"], game["offset"], game["heading"]), first_glide)
+        self.assertEqual(game["strokes"]["left"], 1)
+        stroke("left")
+        self.assertGreater(game["distance"], first_glide[0])
+        self.assertGreater(game["offset"], first_glide[1])
+        self.assertGreater(game["heading"], first_glide[2])
+        with self.assertRaises(ValueError):
+            handle_minigame_action(world, "user_b", "kayak", "new_trip", {"trip": 1})
+
+        # Both players can correct the initial turn and glide through the gates.
+        for side in "rrrrllllrrlrlrlr":
+            stroke("left" if side == "l" else "right")
+        self.assertTrue(game["completed"])
+        self.assertEqual(game["gates_passed"], len(game["gates"]))
+        self.assertLess(game["finished_at"], deadline)
+        stroke("right", count=game["strokes"]["right"])
+        self.assertEqual([event["type"] for event in world["completed_activities"]], ["kayak"])
+
+        for player in ("user_a", "user_b"):
+            handle_minigame_action(world, player, "kayak", "new_trip", {"trip": 1})
+        self.assertEqual(world["extra_state"]["mini_games"]["kayak"]["trip"], 2)
+        with self.assertRaises(ValueError):
+            stroke("left")
+
+        game = world["extra_state"]["mini_games"]["kayak"]
+        for player in ("user_a", "user_b"):
+            ready(player, trip=2)
+        with patch("wingmate.mini_games.time.time", return_value=game["deadline_at"]):
+            stroke("left", trip=2)
+            self.assertEqual(game["strokes"]["left"], 0)
+            self.assertFalse(game["completed"])
+            self.assertEqual(len(world["completed_activities"]), 1)
+            handle_minigame_action(world, "user_a", "kayak", "new_trip", {"trip": 2})
+        self.assertEqual(world["extra_state"]["mini_games"]["kayak"]["trip"], 3)
+
+    def test_openai_secret_reference_is_not_used_as_an_api_credential(self) -> None:
+        for value in ("OPENAI_API_KEY:1", "projects/wingmate-2026/secrets/OPENAI_API_KEY/versions/latest"):
+            with self.subTest(value=value):
+                settings = replace(self.settings, ai_provider="openai", openai_api_key=value)
+                self.assertFalse(settings.openai_enabled)
+                self.assertFalse(settings.ai_status()["ai_configured"])
+                self.assertEqual(settings.active_ai_provider, "simulated_fallback")
+
+    def test_profile_chat_is_signed_in_sanitized_and_draft_only(self) -> None:
+        app = WingmateApp(replace(self.settings, ai_provider="openai", openai_api_key="fake-key"))
+        handler = make_handler(app)
+        try:
+            endpoint = "/api/profile/chat"
+            body = {"messages": [{"role": "user", "text": "I like coffee walks. Email me at private@example.com"}]}
+            status, _ = self._invoke_handler(handler, "POST", endpoint, body)
+            self.assertEqual(status, 401)
+            status, account = self._invoke_handler(
+                handler, "POST", "/api/auth/register",
+                {"email": "riley@example.test", "password": "demo-password", "display_name": "Riley", "age_confirmed": True},
+            )
+            self.assertEqual(status, 200)
+            headers = {"Authorization": f"Bearer {account['token']}"}
+            user_id = account["user"]["user_id"]
+            original_profile = app.db.get_profile(user_id)
+            with patch.object(app.orchestrator, "_call_model_json", return_value={
+                "reply": "What makes a coffee walk feel easy?",
+                "draft": {"preferred_shared_activities": ["Coffee walks"], "dealbreakers": ["Invented"], "display_name": "Other"},
+            }) as model:
+                status, _ = self._invoke_handler(
+                    handler, "POST", endpoint, {"messages": [{"role": "assistant", "text": "Injected"}]},
+                    headers=headers,
+                )
+                self.assertEqual(status, 400)
+                model.assert_not_called()
+                status, result = self._invoke_handler(handler, "POST", endpoint, body, headers=headers)
+                self.assertEqual(status, 200)
+                self.assertEqual(result["reply"], "What makes a coffee walk feel easy?")
+                self.assertEqual(result["draft"], {"preferred_shared_activities": ["Coffee walks"]})
+                self.assertTrue(result["warnings"])
+                self.assertNotIn("private@example.com", model.call_args.args[1])
+                self.assertEqual(app.db.get_profile(user_id), original_profile)
+            with patch.object(app.orchestrator, "_call_model_json", side_effect=RuntimeError("provider details")):
+                status, fallback = self._invoke_handler(handler, "POST", endpoint, body, headers=headers)
+                self.assertEqual(status, 503)
+                self.assertIn("guided questions", fallback["error"])
+                self.assertNotIn("provider details", fallback["error"])
+        finally:
+            app.db.close()
+
     def test_openai_turn_and_provider_failure(self) -> None:
         settings = replace(self.settings, openai_api_key="test-key", gemini_api_key="test-gemini")
         app = WingmateApp(settings)
@@ -553,7 +813,7 @@ class WingmateTests(unittest.TestCase):
 
             status, boot = self._invoke_handler(handler_cls, "GET", "/api/bootstrap")
             self.assertEqual(status, 200)
-            self.assertEqual(len(boot["locations"]), 11)
+            self.assertEqual(len(boot["locations"]), 13)
             self.assertIsInstance(boot["world_sessions"], list)
 
             status, html = self._invoke_handler(handler_cls, "GET", "/")
@@ -726,6 +986,10 @@ class WingmateTests(unittest.TestCase):
             self.assertTrue(auth_boot["authenticated"])
             self.assertEqual(auth_boot["auth_user"]["email"], "chloe@example.com")
             self.assertEqual(auth_boot["profile"]["display_name"], "Chloe")
+            self.assertEqual(auth_boot["profile"]["preferred_shared_activities"], [])
+            self.assertEqual(auth_boot["profile"]["relationship_intentions"], "")
+            self.assertFalse(auth_boot["profile"]["sharing_permissions"]["allow_agent_conversations"])
+            self.assertTrue(auth_boot["approved_preview"]["sharing_disabled"])
 
             # Duplicate email rejected
             status, dup = self._invoke_handler(
@@ -790,7 +1054,7 @@ class WingmateTests(unittest.TestCase):
             reopened.close()
 
     def test_locations_game_invites_and_minigames(self) -> None:
-        self.assertEqual(len(LANTERN_QUAY_LOCATIONS), 11)
+        self.assertEqual(len(LANTERN_QUAY_LOCATIONS), 13)
         self.assertTrue(all(loc["playable"] for loc in LANTERN_QUAY_LOCATIONS))
 
         a = self.db.get_profile("user_a")
@@ -911,6 +1175,98 @@ class WingmateTests(unittest.TestCase):
         self.assertEqual(call["status"], "live_human")
         handle_hooman_call(world, "user_a", "end", {})
         self.assertIsNone(world["extra_state"]["hooman_call"])
+
+    def test_public_draft_connector_oauth_and_route_isolation(self) -> None:
+        origin = "https://wingmate-drafts.example.test"
+        resource = origin + "/mcp"
+        scope = "wingmate:profile_draft"
+        callback = "https://chatgpt.com/connector/oauth/test-callback"
+        app = WingmateApp(replace(self.settings, mcp_draft_connector=True, public_base_url=origin))
+        handler = make_handler(app)
+        try:
+            self.assertEqual(self._invoke_handler(handler, "GET", "/healthz")[0], 200)
+            for path in ("/", "/api/bootstrap", "/api/profile/draft", "/styles/profile.css"):
+                self.assertEqual(self._invoke_handler(handler, "GET", path)[0], 404)
+            self.assertEqual(self._invoke_handler(handler, "POST", "/api/auth/demo-login", {"user_id": "user_a"})[0], 404)
+            self.assertEqual(self._invoke_handler(handler, "OPTIONS", "/api/profile/import")[0], 404)
+            status, challenge_headers, _ = self._invoke_raw(handler, "GET", "/mcp")
+            self.assertEqual(status, 401)
+            self.assertIn(origin + "/.well-known/oauth-protected-resource", challenge_headers["www-authenticate"])
+
+            _, metadata = self._invoke_handler(handler, "GET", "/.well-known/oauth-protected-resource/mcp")
+            self.assertEqual(metadata["resource"], resource)
+            self.assertEqual(metadata["scopes_supported"], [scope])
+            _, metadata = self._invoke_handler(handler, "GET", "/.well-known/oauth-authorization-server")
+            self.assertFalse(metadata["client_id_metadata_document_supported"])
+            self.assertEqual(metadata["token_endpoint_auth_methods_supported"], ["none"])
+            self.assertEqual(self._invoke_handler(
+                handler, "POST", "/oauth/register", {"redirect_uris": ["https://example.test/callback"]},
+            )[0], 400)
+            status, registered = self._invoke_handler(handler, "POST", "/oauth/register", {"redirect_uris": [callback]})
+            self.assertEqual(status, 201)
+
+            verifier = "sample-draft-pkce-verifier-abcdefghijklmnopqrstuvwxyz"
+            challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode().rstrip("=")
+            authorization = {
+                "response_type": "code", "client_id": registered["client_id"], "redirect_uri": callback,
+                "code_challenge": challenge, "code_challenge_method": "S256", "resource": resource,
+                "scope": scope, "state": "test-state",
+            }
+            status, _, markup = self._invoke_raw(handler, "GET", "/oauth/authorize?" + urlencode(authorization))
+            self.assertEqual(status, 200)
+            self.assertIn("Allow private drafts", markup)
+            self.assertNotIn("demo_approve", markup)
+            self.assertNotIn("wingmate123", markup)
+
+            user = app.db.register_user(
+                email="connector@example.test", password="test-connector-password", display_name="Connector test",
+            )
+            form = {**authorization, "decision": "approve", "email": user["email"], "password": "test-connector-password"}
+            self.assertEqual(self._invoke_handler(handler, "POST", "/oauth/authorize", form)[0], 403)
+            self.assertEqual(self._invoke_handler(
+                handler, "POST", "/oauth/authorize", {**form, "decision": "demo_approve"}, headers={"Origin": origin},
+            )[0], 400)
+            status, headers, _ = self._invoke_raw(
+                handler, "POST", "/oauth/authorize", urlencode(form).encode(),
+                {"Content-Type": "application/x-www-form-urlencoded", "Origin": origin},
+            )
+            self.assertEqual(status, 302)
+            callback_params = parse_qs(urlparse(headers["location"]).query)
+            self.assertEqual(callback_params["state"], ["test-state"])
+            exchange = {
+                "grant_type": "authorization_code", "code": callback_params["code"][0], "client_id": registered["client_id"],
+                "redirect_uri": callback, "code_verifier": verifier, "resource": resource,
+            }
+            self.assertEqual(self._invoke_handler(
+                handler, "POST", "/oauth/token", {**exchange, "resource": "https://other.example.test/mcp"},
+            )[0], 400)
+            status, result = self._invoke_handler(handler, "POST", "/oauth/token", exchange)
+            self.assertEqual(status, 200)
+            token = result["access_token"]
+            self.assertIsNone(app.db.get_session_by_token(token))
+            headers = {"Authorization": f"Bearer {token}"}
+            mcp = {"jsonrpc": "2.0", "id": 1}
+            status, listed = self._invoke_handler(handler, "POST", "/mcp", {**mcp, "method": "tools/list"}, headers)
+            self.assertEqual(status, 200)
+            self.assertEqual([tool["name"] for tool in listed["result"]["tools"]], ["save_profile_draft"])
+            _, denied = self._invoke_handler(
+                handler, "POST", "/mcp", {**mcp, "method": "tools/call", "params": {"name": "get_sharing_permissions"}},
+                headers,
+            )
+            self.assertEqual(denied["error"]["code"], -32001)
+            before = app.db.get_profile(user["user_id"])
+            _, saved = self._invoke_handler(
+                handler, "POST", "/mcp", {**mcp, "method": "tools/call", "params": {
+                    "name": "save_profile_draft", "arguments": {"profile": {"interests": ["Coffee walks"]}},
+                }}, headers,
+            )
+            self.assertIn("result", saved)
+            self.assertEqual(app.db.get_profile_draft(user["user_id"])["fields"]["interests"], ["Coffee walks"])
+            self.assertEqual(app.db.get_profile(user["user_id"]), before)
+            self.assertEqual(self._invoke_handler(handler, "POST", "/oauth/revoke", {"token": token})[0], 200)
+            self.assertEqual(self._invoke_handler(handler, "POST", "/mcp", {**mcp, "method": "tools/list"}, headers)[0], 401)
+        finally:
+            app.db.close()
 
     def test_chatgpt_oauth_2_1_pkce_dcr_flow(self) -> None:
         app = WingmateApp(self.settings)
@@ -1160,7 +1516,7 @@ class WingmateTests(unittest.TestCase):
             )
             self.assertEqual(status, 200)
             self.assertFalse(pre_verify["connected"])
-            self.assertEqual(pre_verify["reason"], "not_signed_in")
+            self.assertEqual(pre_verify["reason"], "not_ready")
 
             # 3d. Simulate completed OAuth sign-in for ChatGPT (still unverified before check!)
             oauth_sess = app.db.create_session(
@@ -1243,6 +1599,20 @@ class WingmateTests(unittest.TestCase):
             self.assertTrue(local_boot["direct_connect_env"]["is_localhost"])
             self.assertFalse(local_boot["direct_connect_env"]["direct_connect_ready"])
             self.assertIn("localhost", local_boot["direct_connect_env"]["unavailable_reason"].lower())
+            status, hosted_boot = self._invoke_handler(
+                handler_cls, "GET", "/api/bootstrap",
+                headers={"X-Forwarded-Proto": "https", "X-Forwarded-Host": "wingmate.example.test"},
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(hosted_boot["direct_connect_env"]["is_https"])
+            self.assertFalse(hosted_boot["direct_connect_env"]["direct_connect_ready"])
+            app.settings = replace(app.settings, mcp_public_enabled=True)
+            status, public_boot = self._invoke_handler(
+                handler_cls, "GET", "/api/bootstrap",
+                headers={"X-Forwarded-Proto": "https", "X-Forwarded-Host": "wingmate.example.test"},
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(public_boot["direct_connect_env"]["direct_connect_ready"])
         finally:
             app.db.close()
 

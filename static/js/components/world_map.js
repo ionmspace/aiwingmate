@@ -1,9 +1,12 @@
 import { escapeHtml, getFirstName, getUserLabel, state } from '../state.js';
 import { renderBowling } from './bowling.js';
 import { renderCinema } from './cinema.js';
+import { renderDateWingmates } from './date_wingmates.js';
 import { renderHeartToHeart } from './heart_to_heart.js';
 import { renderMiniGame } from './mini_games.js';
 import { renderWorkshop } from './app_workshop.js';
+import { renderTypingRace } from './typing_race.js';
+import { renderKayak } from './kayak.js';
 
 const EXTRA_GAME_IDS = new Set([
   'cafe',
@@ -35,6 +38,7 @@ export function renderVirtualWorld(boot) {
   const loc = session.location || 'quay';
   const nameA = getFirstName(getUserLabel(boot, session.user_a_id));
   const nameB = getFirstName(getUserLabel(boot, session.user_b_id));
+  const partnerName = boot.active_user_id === session.user_a_id ? nameB : nameA;
   const pendingInvite = session.extra_state?.pending_invite || null;
   const walking = state.quayView === 'walk';
 
@@ -81,6 +85,8 @@ export function renderVirtualWorld(boot) {
         </div>
       </div>`}
 
+      ${renderDateWingmates(boot, session, partnerName)}
+
       ${
         loc === 'bowling'
           ? renderBowling(boot, session)
@@ -90,6 +96,10 @@ export function renderVirtualWorld(boot) {
           ? renderHeartToHeart(boot, session)
           : loc === 'workshop'
           ? renderWorkshop(boot, session)
+          : loc === 'typing'
+          ? renderTypingRace(boot, session)
+          : loc === 'kayak'
+          ? renderKayak(boot, session)
           : EXTRA_GAME_IDS.has(loc)
           ? renderMiniGame(boot, session, loc)
           : walking

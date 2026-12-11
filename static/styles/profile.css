@@ -1,0 +1,390 @@
+.profile-page {
+  max-width: 980px;
+  margin: 0 auto;
+}
+
+.profile-hero {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 20px;
+  padding: clamp(24px, 5vw, 48px);
+  border-radius: 22px;
+  color: #fff4de;
+  background: radial-gradient(ellipse at 76% 0%, #3d6157, transparent 76%), #203b3e;
+}
+
+.profile-hero p {
+  margin: 0 0 4px;
+  color: #e3d6bb;
+}
+
+.profile-hero h1 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font: 400 clamp(2.4rem, 7vw, 4.4rem)/0.98 "Instrument Serif", Georgia, serif;
+}
+
+.profile-hero > div:first-of-type {
+  min-width: 0;
+  flex: 1;
+}
+
+.profile-avatar {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: clamp(60px, 10vw, 88px);
+  aspect-ratio: 1;
+  border: 1px solid #a69b78;
+  border-radius: 50%;
+  background: #f8e3bb;
+  font-size: clamp(26px, 7vw, 43px);
+}
+
+.profile-actions,
+.profile-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.profile-hero .btn-primary {
+  color: #213f3c;
+  background: #f4ddb0;
+  border-color: #f4ddb0;
+}
+
+.profile-hero .btn-primary:enabled:hover {
+  color: #213f3c;
+  background: #ffeac2;
+}
+
+.profile-hero .btn-outline {
+  border-color: #b0c4b3;
+  color: #fff4de;
+  background: transparent;
+}
+
+.profile-hero .btn-outline:enabled:hover {
+  background: #3e625a;
+}
+
+.profile-columns {
+  display: grid;
+  grid-template-columns: 1.1fr 0.9fr;
+  gap: 16px;
+  margin: 16px 0;
+}
+
+.profile-panel,
+.profile-disclosure {
+  padding: clamp(18px, 3vw, 28px);
+  border: 1px solid #d8e1d7;
+  border-radius: 17px;
+  background: #fffdfa;
+}
+
+.profile-panel h2,
+.profile-account h3 {
+  margin: 0 0 10px;
+}
+
+.profile-panel > :last-child {
+  margin-bottom: 0;
+}
+
+.profile-sharing {
+  background: #eef4ed;
+}
+
+.profile-details {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+}
+
+.profile-details dt {
+  margin-bottom: 4px;
+  font-weight: 700;
+}
+
+.profile-details dd {
+  margin: 0;
+  color: var(--social-muted);
+  overflow-wrap: anywhere;
+}
+
+.profile-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.profile-tags li {
+  padding: 3px 9px;
+  border: 1px solid #d8e1d7;
+  border-radius: 20px;
+  background: #fffaf0;
+}
+
+.profile-disclosure {
+  margin-top: 10px;
+  padding-block: 14px;
+}
+
+.profile-disclosure summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.profile-disclosure[open] summary {
+  margin-bottom: 16px;
+}
+
+#profile-editor-form,
+.profile-account {
+  display: grid;
+  gap: 12px;
+}
+
+#profile-editor-form > .btn {
+  justify-self: start;
+}
+
+.profile-editor-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.profile-field,
+.profile-access,
+.profile-match-control {
+  padding: 12px;
+  border: 1px solid #d8e1d7;
+  border-radius: 12px;
+  background: #f6f8f3;
+}
+
+.profile-field textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+.profile-checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px 0 0;
+}
+
+.profile-checkbox input {
+  flex: 0 0 auto;
+  margin-top: 4px;
+  accent-color: #214845;
+}
+
+.profile-access {
+  margin: 8px 0 0;
+}
+
+.profile-access legend {
+  padding: 0 5px;
+  font-weight: 700;
+}
+
+.profile-access p,
+.profile-account p {
+  margin: 8px 0 0;
+}
+
+.profile-setup {
+  max-width: 670px;
+}
+
+.profile-setup-hero {
+  margin-bottom: 14px;
+  padding: 23px;
+}
+
+.profile-step {
+  margin: 0 0 14px;
+  font-size: 0.85rem;
+  color: var(--social-muted);
+}
+
+.profile-chat-history {
+  display: grid;
+  gap: 12px;
+  margin: 0 0 18px;
+  padding: 0;
+  list-style: none;
+}
+
+.profile-chat-history li {
+  display: grid;
+  gap: 6px;
+}
+
+.profile-bubble {
+  justify-self: start;
+  max-width: 90%;
+  margin: 0;
+  padding: 10px 15px;
+  border-radius: 14px 14px 14px 3px;
+  background: #e7efe5;
+  overflow-wrap: anywhere;
+}
+
+.profile-answer {
+  justify-self: end;
+  border-radius: 14px 14px 3px 14px;
+  background: #f7ead0;
+}
+
+.profile-chat-form {
+  display: grid;
+  gap: 12px;
+}
+
+.profile-chat-error {
+  color: #923e35;
+}
+
+.profile-chat-note {
+  margin-bottom: 12px;
+  color: var(--social-muted);
+  overflow-wrap: anywhere;
+}
+
+.profile-setup-alternatives {
+  margin-top: 14px;
+}
+
+.myai-copy-bubble > p,
+.myai-import-chat .profile-chat-error {
+  margin: 0;
+}
+
+.myai-copy-bubble > .btn {
+  margin-top: 10px;
+}
+
+.myai-chat-prompt,
+.myai-chat-copy-status:not(:empty) {
+  margin-top: 8px;
+  font-size: 0.9rem;
+}
+
+.myai-chat-prompt summary,
+.myai-chat-edit summary {
+  cursor: pointer;
+}
+
+.myai-chat-prompt .myai-prompt-quote {
+  max-height: 15rem;
+  margin: 8px 0 0;
+  overflow: auto;
+}
+
+.myai-import-chat .textarea {
+  resize: vertical;
+}
+
+.myai-chat-edit[open] summary {
+  margin-bottom: 12px;
+}
+
+.myai-chat-review,
+.myai-chat-options {
+  margin-top: 14px;
+}
+
+.myai-draft-points {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.myai-draft-point {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 5px 4px 10px;
+  border: 1px solid var(--wm-border);
+  border-radius: 10px;
+  background: #fff;
+}
+
+.myai-point-text {
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.myai-point-editor {
+  min-height: 0;
+  padding: 6px 8px;
+  resize: vertical;
+}
+
+.myai-point-action {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--wm-ink);
+  font: inherit;
+  font-size: 1.25rem;
+  cursor: pointer;
+}
+
+.myai-point-action:hover {
+  background: var(--wm-sage-soft);
+}
+
+.myai-point-action[data-myai-remove]:hover {
+  background: var(--wm-peach-soft);
+}
+
+[data-myai-add] {
+  margin-top: 8px;
+}
+
+.myai-draft-point [hidden],
+[data-myai-add][hidden] {
+  display: none;
+}
+
+.profile-chat .visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 680px) {
+  .profile-columns,
+  .profile-editor-grid,
+  .myai-field-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .profile-hero-actions {
+    width: 100%;
+  }
+}

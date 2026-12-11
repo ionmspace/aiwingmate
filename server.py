@@ -7,6 +7,7 @@ import json
 import math
 import mimetypes
 import os
+import re
 import threading
 import time
 from collections import defaultdict, deque
@@ -19,6 +20,7 @@ from urllib.parse import parse_qs, urlparse
 
 from wingmate.app_workshop import WORKSHOP_CATALOG
 from wingmate.config import BASE_DIR, Settings, load_settings
+from wingmate.date_wingmates import date_wingmate_view, handle_date_wingmate
 from wingmate.db import WingmateDB
 from wingmate.game_engine import (
     handle_bowling_action,
@@ -35,10 +37,13 @@ from wingmate.mini_games import (
 )
 from wingmate.oauth import (
     DEFAULT_SCOPE,
+    DRAFT_SCOPE,
+    DRAFT_TOKEN_SECONDS,
     build_auth_server_metadata,
     build_protected_resource_metadata,
     build_redirect_url,
     infer_provider_name,
+    is_chatgpt_callback,
     is_safe_redirect_uri,
     render_oauth_consent_html,
     resolve_client_and_redirect,
@@ -87,10 +92,15 @@ class WingmateApp:
 
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or load_settings()
-        self.db = WingmateDB(self.settings.db_path)
+        if self.settings.mcp_draft_connector:
+            origin = urlparse(self.settings.public_base_url)
+            if origin.scheme != "https" or not origin.hostname or origin.path or origin.query or origin.fragment or origin.username:
+                raise ValueError("The draft connector requires a canonical HTTPS PUBLIC_BASE_URL.")
+        self.db = WingmateDB(self.settings.db_path, database_url=self.settings.database_url)
         self.orchestrator = WingmateOrchestrator(self.settings)
         self.mcp = MCPGateway(self.db, self.orchestrator, self.settings)
         self.limiter = RateLimiter(self.settings.rate_limit_per_minute)
+        self.profile_chat_limiter = RateLimiter(12)
         self.quay_limiter = RateLimiter(240)
         self.static_dir = BASE_DIR / "static"
         self.social = SocialSignIn(self.settings)
@@ -118,6 +128,15 @@ class WingmateApp:
 
 
 def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
+    draft_only = app.settings.mcp_draft_connector
+    oauth_scope = DRAFT_SCOPE if draft_only else DEFAULT_SCOPE
+    draft_get_paths = {
+        "/healthz", "/mcp", "/oauth/authorize",
+        "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-authorization-server",
+    }
+    draft_post_paths = {"/mcp", "/oauth/register", "/oauth/authorize", "/oauth/token", "/oauth/revoke"}
+
     class WingmateHandler(BaseHTTPRequestHandler):
         server_version = "WingmateHTTP/0.1"
 
@@ -147,6 +166,13 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            if draft_only:
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header(
+                    "Content-Security-Policy",
+                    "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
+                    "frame-ancestors 'none'; form-action 'self' https://chatgpt.com",
+                )
             self.end_headers()
             self.wfile.write(body)
 
@@ -213,16 +239,22 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                 "::1",
             ) or hostname.endswith(".local")
             is_https = parsed_origin.scheme == "https"
-            direct_connect_ready = is_https and not is_localhost
+            direct_connect_ready = is_https and not is_localhost and app.settings.mcp_public_enabled
             if is_localhost:
                 unavailable_reason = (
-                    "Wingmate is currently running on localhost, so external AI apps can’t reach it directly. "
-                    "Bring your profile from your AI right away instead—or open Advanced for local setup."
+                    "ChatGPT cannot reach the Wingmate preview on localhost. "
+                    "Use copy-and-paste import for this preview."
                 )
             elif not is_https:
                 unavailable_reason = (
                     "Direct connection requires a secure HTTPS address. "
                     "Bring your profile from your AI right away instead."
+                )
+            elif not app.settings.mcp_public_enabled:
+                unavailable_reason = (
+                    "This deployment does not have a direct link configured for ChatGPT. "
+                    "A private Cloud Run URL needs an authorized connection before ChatGPT can reach it. "
+                    "Use copy-and-paste import in the meantime."
                 )
             else:
                 unavailable_reason = ""
@@ -267,17 +299,20 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                     "error_description": "Valid OAuth 2.1 Bearer token required for /mcp.",
                 },
                 extra_headers={
-                    "WWW-Authenticate": f'Bearer resource_metadata="{meta_url}", scope="{DEFAULT_SCOPE}"',
+                    "WWW-Authenticate": f'Bearer resource_metadata="{meta_url}", scope="{oauth_scope}"',
                     "Access-Control-Allow-Origin": "*",
                     "Access-Control-Allow-Headers": "Content-Type, Authorization, Mcp-Session-Id",
                 },
             )
 
         def do_OPTIONS(self) -> None:
+            if draft_only and urlparse(self.path).path not in draft_get_paths | draft_post_paths:
+                self._send_json(404, {"error": "Not found."})
+                return
             self.send_response(204)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, Mcp-Session-Id, X-Wingmate-User")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, MCP-Protocol-Version, Mcp-Session-Id, X-Wingmate-User")
             self.send_header("Content-Length", "0")
             self.end_headers()
 
@@ -344,11 +379,31 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                 return False
             return True
 
+        def _check_draft_authorization(self, scope: str, resource: str, challenge: str, method: str) -> None:
+            if not draft_only:
+                if scope == DRAFT_SCOPE:
+                    raise ValueError("Use the Wingmate draft connector for that scope.")
+                return
+            if scope != DRAFT_SCOPE or resource != f"{self._public_origin()}/mcp":
+                raise ValueError("This authorization must be for the Wingmate draft connector.")
+            if method != "S256" or not re.fullmatch(r"[A-Za-z0-9_-]{43}", challenge):
+                raise ValueError("A valid PKCE S256 code challenge is required.")
+
+        def _draft_bearer_user(self) -> str | None:
+            return app.db.get_draft_connector_user(self._bearer_token(), f"{self._public_origin()}/mcp")
+
         def do_GET(self) -> None:
             if not self._check_rate_limit():
                 return
             parsed = urlparse(self.path)
             path = parsed.path
+            if draft_only:
+                if path not in draft_get_paths:
+                    self._send_json(404, {"error": "Not found."})
+                    return
+                if path == "/healthz":
+                    self._send_json(200, {"status": "ok"})
+                    return
             if path.startswith("/api/auth/social/"):
                 prefix, provider, action = path.rsplit("/", 2)
                 if prefix != "/api/auth/social":
@@ -497,6 +552,7 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                         "latest_introduction": intro,
                         "world_session": world_view,
                         "world_sessions": world_views,
+                        "server_time": time.time(),
                         "locations": LANTERN_QUAY_LOCATIONS,
                         "workshop_catalog": WORKSHOP_CATALOG,
                         "cinema_movies": CINEMA_MOVIES,
@@ -523,7 +579,7 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
             ):
                 self._send_json(
                     200,
-                    build_protected_resource_metadata(self._public_origin()),
+                    build_protected_resource_metadata(self._public_origin(), draft_only=draft_only),
                     extra_headers={"Access-Control-Allow-Origin": "*"},
                 )
                 return
@@ -534,7 +590,7 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
             ):
                 self._send_json(
                     200,
-                    build_auth_server_metadata(self._public_origin()),
+                    build_auth_server_metadata(self._public_origin(), draft_only=draft_only),
                     extra_headers={"Access-Control-Allow-Origin": "*"},
                 )
                 return
@@ -547,7 +603,7 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                 state_param = (qs.get("state") or [""])[0]
                 code_challenge = (qs.get("code_challenge") or [""])[0].strip()
                 code_challenge_method = (qs.get("code_challenge_method") or ["S256"])[0].strip()
-                scope = (qs.get("scope") or [DEFAULT_SCOPE])[0].strip() or DEFAULT_SCOPE
+                scope = (qs.get("scope") or [oauth_scope])[0].strip() or oauth_scope
                 resource = (qs.get("resource") or [f"{self._public_origin()}/mcp"])[0].strip()
 
                 if response_type != "code":
@@ -560,7 +616,8 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                     )
                     return
                 try:
-                    client = resolve_client_and_redirect(app.db, client_id, redirect_uri)
+                    self._check_draft_authorization(scope, resource, code_challenge, code_challenge_method)
+                    client = resolve_client_and_redirect(app.db, client_id, redirect_uri, draft_only=draft_only)
                 except ValueError as exc:
                     self._send_json(400, {"error": "invalid_client", "error_description": str(exc)})
                     return
@@ -576,12 +633,19 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                         code_challenge_method=code_challenge_method,
                         scope=scope,
                         resource=resource,
-                        signed_in_name=self._signed_in_cookie_name(),
+                        signed_in_name="" if draft_only else self._signed_in_cookie_name(),
+                        draft_only=draft_only,
                     ),
                 )
                 return
 
             if path == "/mcp":
+                if draft_only:
+                    if not self._draft_bearer_user():
+                        self._send_mcp_unauthorized()
+                    else:
+                        self._send_json(405, {"error": "Use POST for MCP requests."}, extra_headers={"Allow": "POST"})
+                    return
                 sess = app.db.get_session_by_token(self._bearer_token())
                 if not sess:
                     self._send_mcp_unauthorized()
@@ -606,9 +670,12 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
+            if draft_only and path not in draft_post_paths:
+                self._send_json(404, {"error": "Not found."})
+                return
             if not self._check_rate_limit(app.quay_limiter if path == "/api/world/presence" else None):
                 return
-            if self._cookie_session() and self.headers.get("Origin") != app.social.origin:
+            if not draft_only and self._cookie_session() and self.headers.get("Origin") != app.social.origin:
                 self._send_json(403, {"error": "This request must come from the Wingmate website."})
                 return
 
@@ -622,6 +689,12 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                     clean_uris = [str(u).strip() for u in raw_uris if str(u).strip()]
                     if not clean_uris or not all(is_safe_redirect_uri(u) for u in clean_uris):
                         raise ValueError("All redirect_uris must be valid HTTPS or localhost URLs.")
+                    if draft_only:
+                        if len(clean_uris) > 4 or not all(is_chatgpt_callback(uri) for uri in clean_uris):
+                            raise ValueError("Register a ChatGPT callback URL for the draft connector.")
+                        if reg_body.get("token_endpoint_auth_method", "none") != "none":
+                            raise ValueError("The draft connector uses public OAuth clients with PKCE.")
+                        client_name = "ChatGPT"
                     created = app.db.register_oauth_client(
                         client_name=client_name, redirect_uris=clean_uris
                     )
@@ -639,6 +712,9 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/oauth/authorize":
+                if draft_only and self.headers.get("Origin") != self._public_origin():
+                    self._send_json(403, {"error": "Submit authorization from the Wingmate draft sign-in page."})
+                    return
                 try:
                     form = self._read_form_or_json()
                     client_id = str(form.get("client_id", "")).strip()
@@ -646,11 +722,12 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                     state_param = str(form.get("state", ""))
                     code_challenge = str(form.get("code_challenge", "")).strip()
                     code_challenge_method = str(form.get("code_challenge_method", "S256")).strip()
-                    scope = str(form.get("scope", DEFAULT_SCOPE)).strip() or DEFAULT_SCOPE
+                    scope = str(form.get("scope", oauth_scope)).strip() or oauth_scope
                     resource = str(form.get("resource", f"{self._public_origin()}/mcp")).strip()
                     decision = str(form.get("decision", "deny")).strip()
 
-                    client = resolve_client_and_redirect(app.db, client_id, redirect_uri)
+                    self._check_draft_authorization(scope, resource, code_challenge, code_challenge_method)
+                    client = resolve_client_and_redirect(app.db, client_id, redirect_uri, draft_only=draft_only)
                 except ValueError as exc:
                     self._send_json(400, {"error": "invalid_request", "error_description": str(exc)})
                     return
@@ -663,7 +740,16 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                     return
 
                 try:
-                    if decision == "approve_signed_in":
+                    if draft_only:
+                        if decision != "approve":
+                            raise PermissionError("Use your Wingmate email and password to approve a private draft.")
+                        user = app.db.authenticate_user(
+                            email=str(form.get("email", "")),
+                            password=str(form.get("password", "")),
+                        )
+                        if user["is_demo"]:
+                            raise PermissionError("Use a registered Wingmate account for private drafts.")
+                    elif decision == "approve_signed_in":
                         if self._bearer_token() or not self._cookie("wingmate_session"):
                             raise PermissionError("Sign in to Wingmate first.")
                         signed_in = self._web_session()
@@ -693,7 +779,8 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                             scope=scope,
                             resource=resource,
                             error_message=str(exc),
-                            signed_in_name=self._signed_in_cookie_name(),
+                            signed_in_name="" if draft_only else self._signed_in_cookie_name(),
+                            draft_only=draft_only,
                         ),
                     )
                     return
@@ -725,6 +812,14 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                     redirect_uri = str(form.get("redirect_uri", "")).strip()
                     client_id = str(form.get("client_id", "")).strip()
                     code_verifier = str(form.get("code_verifier", "")).strip()
+                    resource = str(form.get("resource", "")).strip()
+                    if draft_only and (
+                        not client_id or not is_chatgpt_callback(redirect_uri)
+                        or resource != f"{self._public_origin()}/mcp"
+                        or not re.fullmatch(r"[A-Za-z0-9_.~-]{43,128}", code_verifier)
+                    ):
+                        self._send_json(400, {"error": "invalid_request"}, extra_headers=cors)
+                        return
 
                     record = app.db.consume_oauth_code(code)
                     if not record:
@@ -746,6 +841,22 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                             {"error": "invalid_grant", "error_description": "PKCE code_verifier mismatch."},
                             extra_headers=cors,
                         )
+                        return
+
+                    if draft_only:
+                        user = app.db.get_user_by_id(record["user_id"])
+                        if record["scope"] != DRAFT_SCOPE or record["resource"] != resource or not user or user["is_demo"]:
+                            self._send_json(400, {"error": "invalid_grant"}, extra_headers=cors)
+                            return
+                        token = app.db.issue_draft_connector_token(user["user_id"], resource, DRAFT_TOKEN_SECONDS)
+                        self._send_json(
+                            200,
+                            {"access_token": token, "token_type": "Bearer", "expires_in": DRAFT_TOKEN_SECONDS, "scope": DRAFT_SCOPE},
+                            extra_headers=cors,
+                        )
+                        return
+                    if record["scope"] == DRAFT_SCOPE:
+                        self._send_json(400, {"error": "invalid_grant"}, extra_headers=cors)
                         return
 
                     client = app.db.get_oauth_client(record["client_id"])
@@ -771,6 +882,20 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                     self._send_json(400, {"error": "invalid_request", "error_description": str(exc)}, extra_headers=cors)
                 return
 
+            if draft_only and path == "/oauth/revoke":
+                try:
+                    form = self._read_form_or_json()
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_request"})
+                    return
+                app.db.revoke_draft_connector_token(str(form.get("token", "")), f"{self._public_origin()}/mcp")
+                self._send_json(200, {})
+                return
+
+            if draft_only and path == "/mcp" and not self._draft_bearer_user():
+                self._send_mcp_unauthorized()
+                return
+
             try:
                 body = self._read_json_body()
             except ValueError as exc:
@@ -778,11 +903,12 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/mcp":
-                sess = app.db.get_session_by_token(self._bearer_token())
-                if not sess:
-                    self._send_mcp_unauthorized()
-                    return
-                token = sess["token"]
+                token = self._bearer_token()
+                if not draft_only:
+                    sess = app.db.get_session_by_token(token)
+                    if not sess:
+                        self._send_mcp_unauthorized()
+                        return
                 resp = app.mcp.handle_jsonrpc(body, auth_token=token)
                 cors = {
                     "Access-Control-Allow-Origin": "*",
@@ -1057,6 +1183,25 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                         200, {"logged_out": True},
                         extra_headers={"Set-Cookie": self._make_cookie("wingmate_session", "", 0)},
                     )
+                    return
+
+                if path == "/api/profile/chat":
+                    session = self._web_session()
+                    if not session:
+                        self._send_json(401, {"error": "Sign in to chat with your Wingmate."})
+                        return
+                    if not app.settings.ai_status()["ai_configured"]:
+                        self._send_json(503, {"error": "Live chat is unavailable here. You can use the guided questions."})
+                        return
+                    if not app.profile_chat_limiter.allow(session["user_id"]):
+                        self._send_json(429, {"error": "Please pause briefly before sending another message."})
+                        return
+                    try:
+                        draft = app.orchestrator.chat_about_profile(body.get("messages"))
+                    except RuntimeError:
+                        self._send_json(503, {"error": "Live chat couldn’t reply. Your answer is still here. Try again or use the guided questions."})
+                        return
+                    self._send_json(200, draft)
                     return
 
                 if path == "/api/profile/parse":
@@ -1379,14 +1524,10 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                     action = str(body.get("action", "")).strip()
                     location_id = str(body.get("location_id", "")).strip()
                     actor = str(body.get("actor_user_id", user_id)).strip() or user_id
-                    session = app.db.get_world_session(session_id)
-                    if not session or user_id not in (
-                        session["user_a_id"],
-                        session["user_b_id"],
-                    ):
-                        raise PermissionError("Virtual world session not accessible.")
-                    updated = handle_game_invite(session, actor, action, location_id)
-                    saved = app.db.update_world_session(updated)
+                    saved = app.db.update_shared_visit(
+                        session_id, user_id,
+                        lambda session: handle_game_invite(session, actor, action, location_id),
+                    )
                     self._send_json(
                         200,
                         {
@@ -1404,6 +1545,10 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                     actor = str(body.get("actor_user_id", user_id)).strip() or user_id
                     if game_id == "workshop" and actor != user_id:
                         raise PermissionError("Each builder must contribute from their own account.")
+                    if game_id == "typing" and actor != user_id:
+                        raise PermissionError("Each racer must play from their own account.")
+                    if game_id == "kayak" and actor != user_id:
+                        raise PermissionError("Each paddler must play from their own account.")
                     saved = app.db.update_shared_visit(
                         session_id, user_id,
                         lambda session: handle_minigame_action(session, actor, game_id, action, body),
@@ -1413,23 +1558,28 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                         {
                             "world_session": app.db.redact_world_for_viewer(
                                 saved, user_id, app.settings.demo_adventure_threshold
-                            )
+                            ),
+                            "server_time": time.time(),
                         },
                     )
+                    return
+
+                if path == "/api/world/wingmate":
+                    session_id = str(body.get("session_id", "")).strip()
+                    saved = app.db.update_shared_visit(
+                        session_id, user_id,
+                        lambda session: handle_date_wingmate(session, user_id, body, time.time()),
+                    )
+                    self._send_json(200, {"date_wingmate": date_wingmate_view(saved, user_id, time.time())})
                     return
 
                 if path == "/api/world/navigate":
                     session_id = str(body.get("session_id", "")).strip()
                     location = str(body.get("location", "quay")).strip()
-                    session = app.db.get_world_session(session_id)
-                    if not session or user_id not in (
-                        session["user_a_id"],
-                        session["user_b_id"],
-                    ):
-                        raise PermissionError("Virtual world session not accessible.")
-                    session["location"] = location
-                    session["current_game"] = location
-                    saved = app.db.update_world_session(session)
+                    saved = app.db.update_shared_visit(
+                        session_id, user_id,
+                        lambda session: {**session, "location": location, "current_game": location},
+                    )
                     self._send_json(
                         200,
                         {
@@ -1444,14 +1594,10 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                     session_id = str(body.get("session_id", "")).strip()
                     action = str(body.get("action", "")).strip()
                     actor = str(body.get("actor_user_id", user_id)).strip() or user_id
-                    session = app.db.get_world_session(session_id)
-                    if not session or user_id not in (
-                        session["user_a_id"],
-                        session["user_b_id"],
-                    ):
-                        raise PermissionError("Session not accessible.")
-                    updated = handle_bowling_action(session, actor, action, body)
-                    saved = app.db.update_world_session(updated)
+                    saved = app.db.update_shared_visit(
+                        session_id, user_id,
+                        lambda session: handle_bowling_action(session, actor, action, body),
+                    )
                     self._send_json(
                         200,
                         {
@@ -1466,16 +1612,12 @@ def make_handler(app: WingmateApp) -> type[BaseHTTPRequestHandler]:
                     session_id = str(body.get("session_id", "")).strip()
                     action = str(body.get("action", "")).strip()
                     actor = str(body.get("actor_user_id", user_id)).strip() or user_id
-                    session = app.db.get_world_session(session_id)
-                    if not session or user_id not in (
-                        session["user_a_id"],
-                        session["user_b_id"],
-                    ):
-                        raise PermissionError("Session not accessible.")
-                    updated = handle_cinema_action(
-                        session, actor, action, body, app.orchestrator
+                    saved = app.db.update_shared_visit(
+                        session_id, user_id,
+                        lambda session: handle_cinema_action(
+                            session, actor, action, body, app.orchestrator,
+                        ),
                     )
-                    saved = app.db.update_world_session(updated)
                     self._send_json(
                         200,
                         {

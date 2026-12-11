@@ -1,4 +1,4 @@
-"""SQLite persistence and server-authorised session state for Wingmate."""
+"""Persistence and server-authorised session state for Wingmate."""
 
 from __future__ import annotations
 
@@ -13,18 +13,26 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from .date_wingmates import date_wingmate_view
+from .kayak import KAYAK_DURATION_SECONDS, kayak_has_timed_out
 from .mini_games import (
     CONSTELLATIONS,
     COTTAGE_PUZZLES,
     default_extra_state,
     ensure_extra_state,
 )
+from .postgres import PostgresConnection
 from .schemas import extract_approved_profile, validate_and_normalize_profile
 from .seed_data import CINEMA_ROUNDS, DEMO_USERS
 from .social_auth import Identity
+
+INITIAL_SCHEMA = Path(__file__).with_name("migrations") / "001_initial.sql"
+POSTGRES_INSERTION_ORDER = INITIAL_SCHEMA.with_name("002_postgres_insertion_order.sql")
+DRAFT_CONNECTOR_SCHEMA = INITIAL_SCHEMA.with_name("003_draft_connector_tokens.sql")
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -100,139 +108,62 @@ def _default_connection_consent() -> dict[str, Any]:
 
 
 class WingmateDB:
-    """Thread-safe SQLite repository for Wingmate."""
+    """Thread-safe repository for Wingmate."""
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, *, database_url: str = "") -> None:
         self.db_path = db_path
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
-        self._init_schema()
-        self.ensure_demo_seed()
+        self._postgres = bool(database_url)
+        self._write_active = False
+        self._insertion_order = "insertion_order" if self._postgres else "rowid"
+        if self._postgres:
+            self._conn = PostgresConnection(database_url)
+            self._integrity_error = self._conn.integrity_error
+        else:
+            self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
+            self._conn.row_factory = sqlite3.Row
+            self._integrity_error = sqlite3.IntegrityError
+        try:
+            self._init_schema()
+            self.ensure_demo_seed()
+        except Exception:
+            self.close()
+            raise
+
+    @contextmanager
+    def _write(self):
+        with self._lock:
+            if self._write_active:
+                yield
+                return
+            self._write_active = True
+            try:
+                if self._postgres:
+                    with self._conn.write_transaction():
+                        yield
+                else:
+                    with self._conn:
+                        self._conn.execute("BEGIN IMMEDIATE")
+                        yield
+            finally:
+                self._write_active = False
 
     def close(self) -> None:
         with self._lock:
             self._conn.close()
 
     def _init_schema(self) -> None:
+        if self._postgres:
+            with self._write():
+                self._conn.execute(INITIAL_SCHEMA.read_text(encoding="utf-8"))
+                self._conn.execute(POSTGRES_INSERTION_ORDER.read_text(encoding="utf-8"))
+                self._conn.execute(DRAFT_CONNECTOR_SCHEMA.read_text(encoding="utf-8"))
+            return
         with self._lock:
             cur = self._conn.cursor()
             cur.execute("PRAGMA journal_mode=WAL;")
-            cur.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS users (
-                    user_id TEXT PRIMARY KEY,
-                    email TEXT UNIQUE NOT NULL,
-                    display_name TEXT NOT NULL,
-                    password_salt TEXT NOT NULL,
-                    password_hash TEXT NOT NULL,
-                    age_confirmed INTEGER NOT NULL DEFAULT 1,
-                    is_demo INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS profiles (
-                    user_id TEXT PRIMARY KEY,
-                    profile_json TEXT NOT NULL,
-                    revoked INTEGER NOT NULL DEFAULT 0,
-                    updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS profile_drafts (
-                    user_id TEXT PRIMARY KEY,
-                    draft_id TEXT NOT NULL,
-                    draft_json TEXT NOT NULL,
-                    received_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS social_identities (
-                    issuer TEXT NOT NULL,
-                    client_id TEXT NOT NULL,
-                    subject TEXT NOT NULL,
-                    provider TEXT NOT NULL,
-                    user_id TEXT NOT NULL,
-                    PRIMARY KEY (issuer, client_id, subject),
-                    UNIQUE (issuer, client_id, user_id)
-                );
-
-                CREATE TABLE IF NOT EXISTS sessions (
-                    token TEXT PRIMARY KEY,
-                    user_id TEXT NOT NULL,
-                    provider TEXT NOT NULL,
-                    client_name TEXT NOT NULL,
-                    auth_method TEXT NOT NULL DEFAULT 'manual_token',
-                    verified_at TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS agent_conversations (
-                    conv_id TEXT PRIMARY KEY,
-                    user_a_id TEXT NOT NULL,
-                    user_b_id TEXT NOT NULL,
-                    messages_json TEXT NOT NULL,
-                    mode TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS introductions (
-                    intro_id TEXT PRIMARY KEY,
-                    conv_id TEXT NOT NULL,
-                    user_a_id TEXT NOT NULL,
-                    user_b_id TEXT NOT NULL,
-                    recommendation_json TEXT NOT NULL,
-                    approval_a TEXT NOT NULL DEFAULT 'pending',
-                    approval_b TEXT NOT NULL DEFAULT 'pending',
-                    mode TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS world_sessions (
-                    session_id TEXT PRIMARY KEY,
-                    intro_id TEXT NOT NULL,
-                    user_a_id TEXT NOT NULL,
-                    user_b_id TEXT NOT NULL,
-                    location TEXT NOT NULL,
-                    current_game TEXT NOT NULL,
-                    bowling_state_json TEXT NOT NULL,
-                    cinema_state_json TEXT NOT NULL,
-                    completed_activities_json TEXT NOT NULL,
-                    heart_to_heart_json TEXT NOT NULL,
-                    connection_consent_json TEXT NOT NULL,
-                    extra_state_json TEXT NOT NULL DEFAULT '{}',
-                    status TEXT NOT NULL DEFAULT 'active',
-                    updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS safety_reports (
-                    report_id TEXT PRIMARY KEY,
-                    reporter_id TEXT NOT NULL,
-                    target_id TEXT NOT NULL,
-                    action TEXT NOT NULL,
-                    reason TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS oauth_clients (
-                    client_id TEXT PRIMARY KEY,
-                    client_name TEXT NOT NULL,
-                    redirect_uris_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS oauth_codes (
-                    code TEXT PRIMARY KEY,
-                    client_id TEXT NOT NULL,
-                    user_id TEXT NOT NULL,
-                    redirect_uri TEXT NOT NULL,
-                    code_challenge TEXT NOT NULL,
-                    code_challenge_method TEXT NOT NULL,
-                    scope TEXT NOT NULL,
-                    resource TEXT NOT NULL,
-                    expires_at REAL NOT NULL
-                );
-                """
-            )
+            cur.executescript(INITIAL_SCHEMA.read_text(encoding="utf-8"))
+            cur.executescript(DRAFT_CONNECTOR_SCHEMA.read_text(encoding="utf-8"))
             cols = {
                 r["name"]
                 for r in cur.execute("PRAGMA table_info(world_sessions)").fetchall()
@@ -263,7 +194,7 @@ class WingmateDB:
             "user_d": "sora@wingmate.demo",
             "user_e": "kai@wingmate.demo",
         }
-        with self._lock:
+        with self._write():
             for user_id, profile in DEMO_USERS.items():
                 email = demo_emails.get(user_id, f"{user_id}@wingmate.demo")
                 urow = self._conn.execute(
@@ -299,7 +230,6 @@ class WingmateDB:
                         """,
                         (user_id, json.dumps(profile), _now_iso()),
                     )
-            self._conn.commit()
 
     # ------------------------------------------------------------------
     # Accounts, Sessions & Auth
@@ -328,46 +258,23 @@ class WingmateDB:
         salt_hex, hash_hex = _hash_password(password)
         created = _now_iso()
 
-        starter_profile = {
-            "user_id": user_id,
-            "display_name": clean_name,
-            "avatar_emoji": str(avatar_emoji or "🦋").strip()[:8] or "🦋",
-            "avatar_color": "#FF786B",
-            "age_eligibility_confirmed": True,
-            "relationship_intentions": "Looking to connect naturally through shared activities.",
-            "interests": [],
-            "hobbies": [],
-            "intellectual_interests": [],
-            "preferred_shared_activities": ["Bowling Together", "Cosy Cinema"],
-            "lifestyle_preferences": [],
-            "communication_preferences": [],
-            "personal_values": [],
-            "explicit_relationship_preferences": [],
-            "user_defined_boundaries": ["Keep contact details private until mutual trust builds"],
-            "dealbreakers": [],
-            "unknown_or_unconfirmed": ["In-person conversational chemistry"],
-            "information_provenance": {
-                "display_name": "approved",
-                "relationship_intentions": "approved",
-                "preferred_shared_activities": "approved",
-                "user_defined_boundaries": "approved",
-            },
-            "sharing_permissions": {
-                "allow_matchmaking": True,
-                "allow_agent_conversations": True,
-                "allow_virtual_world": True,
-                "fields": {
-                    "display_name": True,
-                    "relationship_intentions": True,
-                    "preferred_shared_activities": True,
-                    "user_defined_boundaries": True,
+        starter_profile, _ = validate_and_normalize_profile(
+            {
+                "display_name": clean_name,
+                "avatar_emoji": avatar_emoji or "??",
+                "age_eligibility_confirmed": True,
+                "information_provenance": {"display_name": "explicit"},
+                "sharing_permissions": {
+                    "allow_matchmaking": False,
+                    "allow_agent_conversations": False,
+                    "allow_virtual_world": False,
                 },
+                "source_provider": "wingmate_account",
             },
-            "source_provider": "wingmate_account",
-            "is_demo_persona": False,
-        }
+            user_id=user_id,
+        )
 
-        with self._lock:
+        with self._write():
             existing = self._conn.execute(
                 "SELECT user_id FROM users WHERE email = ?", (clean_email,)
             ).fetchone()
@@ -389,7 +296,6 @@ class WingmateDB:
                 """,
                 (user_id, json.dumps(starter_profile), created),
             )
-            self._conn.commit()
 
         return {
             "user_id": user_id,
@@ -458,11 +364,11 @@ class WingmateDB:
                 "INSERT INTO social_identities (issuer, client_id, subject, provider, user_id) VALUES (?, ?, ?, ?, ?)",
                 (identity.issuer, identity.client_id, identity.subject, identity.provider, user_id),
             )
-        except sqlite3.IntegrityError as exc:
+        except self._integrity_error as exc:
             raise ValueError("This account already has a sign-in link for that provider.") from exc
 
     def link_social_user(self, identity: Identity, user_id: str) -> dict[str, Any]:
-        with self._lock, self._conn:
+        with self._write():
             user = self.get_user_by_id(user_id)
             if not user or user["is_demo"] or user["email"] != identity.email:
                 raise PermissionError("Choose the provider account that matches your Wingmate email.")
@@ -490,7 +396,7 @@ class WingmateDB:
             user_id=user_id,
         )
         created = _now_iso()
-        with self._lock, self._conn:
+        with self._write():
             if self.email_in_use(identity.email) or self.get_social_user(identity):
                 raise ValueError("A Wingmate account already exists. Sign in the original way and link the provider in Profile.")
             self._conn.execute(
@@ -515,9 +421,8 @@ class WingmateDB:
     def delete_session(self, token: str) -> bool:
         if not token:
             return False
-        with self._lock:
+        with self._write():
             cur = self._conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
-            self._conn.commit()
         return cur.rowcount > 0
 
     def get_db_stats(self) -> dict[str, Any]:
@@ -531,12 +436,12 @@ class WingmateDB:
                 "world_sessions",
             )
             counts = {
-                t: int(self._conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0])
+                t: int(self._conn.execute(f"SELECT COUNT(*) AS total FROM {t}").fetchone()["total"])
                 for t in tables
             }
         return {
-            "engine": "SQLite (WAL)",
-            "file": self.db_path.name,
+            "engine": "PostgreSQL" if self._postgres else "SQLite (WAL)",
+            **({} if self._postgres else {"file": self.db_path.name}),
             "counts": counts,
         }
     @staticmethod
@@ -557,7 +462,7 @@ class WingmateDB:
     ) -> dict[str, Any]:
         token = f"wm_{secrets.token_urlsafe(24)}"
         created = _now_iso()
-        with self._lock:
+        with self._write():
             self._conn.execute(
                 """
                 INSERT INTO sessions (token, user_id, provider, client_name, auth_method, verified_at, created_at)
@@ -565,7 +470,6 @@ class WingmateDB:
                 """,
                 (token, user_id, provider, client_name, auth_method, created),
             )
-            self._conn.commit()
         return {
             "token": token,
             "token_id": self._token_id(token),
@@ -621,12 +525,11 @@ class WingmateDB:
 
     def mark_session_verified(self, token: str) -> str:
         ts = _now_iso()
-        with self._lock:
+        with self._write():
             self._conn.execute(
                 "UPDATE sessions SET verified_at = ? WHERE token = ?",
                 (ts, token),
             )
-            self._conn.commit()
         return ts
 
     def get_connected_providers(self, user_id: str) -> list[dict[str, Any]]:
@@ -657,7 +560,7 @@ class WingmateDB:
     def revoke_mcp_token_by_prefix(self, user_id: str, token_prefix: str) -> bool:
         if not token_prefix:
             return False
-        with self._lock:
+        with self._write():
             cur = self._conn.execute(
                 """
                 DELETE FROM sessions
@@ -665,13 +568,12 @@ class WingmateDB:
                 """,
                 (user_id, f"{token_prefix}%"),
             )
-            self._conn.commit()
         return cur.rowcount > 0
 
     def revoke_mcp_token_by_id(self, user_id: str, token_id: str) -> bool:
         if not token_id:
             return False
-        with self._lock:
+        with self._write():
             rows = self._conn.execute(
                 """
                 SELECT token FROM sessions
@@ -682,14 +584,13 @@ class WingmateDB:
             for r in rows:
                 if self._token_id(r["token"]) == token_id:
                     self._conn.execute("DELETE FROM sessions WHERE token = ?", (r["token"],))
-                    self._conn.commit()
                     return True
         return False
 
     def revoke_provider_sessions(self, user_id: str, provider: str) -> int:
         if not provider:
             return 0
-        with self._lock:
+        with self._write():
             cur = self._conn.execute(
                 """
                 DELETE FROM sessions
@@ -697,7 +598,6 @@ class WingmateDB:
                 """,
                 (user_id, provider),
             )
-            self._conn.commit()
         return int(cur.rowcount)
 
     # ------------------------------------------------------------------
@@ -708,7 +608,7 @@ class WingmateDB:
     ) -> dict[str, Any]:
         client_id = f"wmc_{secrets.token_urlsafe(16)}"
         created = _now_iso()
-        with self._lock:
+        with self._write():
             self._conn.execute(
                 """
                 INSERT INTO oauth_clients (client_id, client_name, redirect_uris_json, created_at)
@@ -716,7 +616,6 @@ class WingmateDB:
                 """,
                 (client_id, client_name[:80], json.dumps(redirect_uris), created),
             )
-            self._conn.commit()
         return {
             "client_id": client_id,
             "client_name": client_name[:80],
@@ -757,7 +656,7 @@ class WingmateDB:
     ) -> str:
         code = f"wmauth_{secrets.token_urlsafe(24)}"
         expires_at = time.time() + ttl_seconds
-        with self._lock:
+        with self._write():
             self._conn.execute(
                 """
                 INSERT INTO oauth_codes (
@@ -777,18 +676,50 @@ class WingmateDB:
                     expires_at,
                 ),
             )
-            self._conn.commit()
         return code
+
+    def issue_draft_connector_token(self, user_id: str, resource: str, ttl: int) -> str:
+        token = "wmd_" + secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        now = time.time()
+        with self._write():
+            self._conn.execute("DELETE FROM draft_connector_tokens WHERE expires_at <= ?", (now,))
+            self._conn.execute(
+                "INSERT INTO draft_connector_tokens (token_hash, user_id, resource, expires_at) VALUES (?, ?, ?, ?)",
+                (token_hash, user_id, resource, now + ttl),
+            )
+        return token
+
+    def get_draft_connector_user(self, token: str, resource: str) -> str | None:
+        if not token.startswith("wmd_"):
+            return None
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT d.user_id FROM draft_connector_tokens d
+                JOIN users u ON u.user_id = d.user_id
+                WHERE d.token_hash = ? AND d.resource = ? AND d.expires_at > ? AND u.is_demo = 0
+                """,
+                (token_hash, resource, time.time()),
+            ).fetchone()
+        return row["user_id"] if row else None
+
+    def revoke_draft_connector_token(self, token: str, resource: str) -> None:
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        with self._write():
+            self._conn.execute(
+                "DELETE FROM draft_connector_tokens WHERE token_hash = ? AND resource = ?", (token_hash, resource)
+            )
 
     def consume_oauth_code(self, code: str) -> dict[str, Any] | None:
         if not code:
             return None
-        with self._lock:
+        with self._write():
             row = self._conn.execute(
                 "SELECT * FROM oauth_codes WHERE code = ?", (code,)
             ).fetchone()
             self._conn.execute("DELETE FROM oauth_codes WHERE code = ?", (code,))
-            self._conn.commit()
         if not row:
             return None
         if float(row["expires_at"]) < time.time():
@@ -802,7 +733,7 @@ class WingmateDB:
         self, user_id: str, fields: dict[str, Any], warnings: list[str]
     ) -> dict[str, str]:
         data = json.dumps({"fields": fields, "warnings": warnings}, sort_keys=True)
-        with self._lock:
+        with self._write():
             prior = self._conn.execute(
                 "SELECT draft_id, draft_json, received_at FROM profile_drafts WHERE user_id = ?",
                 (user_id,),
@@ -821,7 +752,6 @@ class WingmateDB:
                 """,
                 (user_id, draft_id, data, received_at),
             )
-            self._conn.commit()
         return {"draft_id": draft_id, "received_at": received_at}
 
     def get_profile_draft(self, user_id: str) -> dict[str, Any] | None:
@@ -835,16 +765,15 @@ class WingmateDB:
         return {**json.loads(row["draft_json"]), "draft_id": row["draft_id"], "received_at": row["received_at"]}
 
     def discard_profile_draft(self, user_id: str, draft_id: str) -> bool:
-        with self._lock:
+        with self._write():
             result = self._conn.execute(
                 "DELETE FROM profile_drafts WHERE user_id = ? AND draft_id = ?", (user_id, draft_id)
             )
-            self._conn.commit()
             return result.rowcount == 1
 
     def save_profile(self, profile: dict[str, Any], *, draft_id: str = "") -> dict[str, Any]:
         user_id = profile["user_id"]
-        with self._lock, self._conn:
+        with self._write():
             if draft_id:
                 removed = self._conn.execute(
                     "DELETE FROM profile_drafts WHERE user_id = ? AND draft_id = ?", (user_id, draft_id)
@@ -890,16 +819,15 @@ class WingmateDB:
         fields = perms.get("fields", {})
         for key in list(fields.keys()):
             fields[key] = False
-        with self._lock:
+        with self._write():
             self._conn.execute(
                 "UPDATE profiles SET profile_json = ?, revoked = 1, updated_at = ? WHERE user_id = ?",
                 (json.dumps(profile), _now_iso(), user_id),
             )
-            self._conn.commit()
         return True
 
     def delete_user_data(self, user_id: str) -> None:
-        with self._lock:
+        with self._write():
             self._conn.execute("DELETE FROM profiles WHERE user_id = ?", (user_id,))
             self._conn.execute("DELETE FROM profile_drafts WHERE user_id = ?", (user_id,))
             self._conn.execute("DELETE FROM social_identities WHERE user_id = ?", (user_id,))
@@ -922,7 +850,6 @@ class WingmateDB:
                 "UPDATE world_sessions SET status = 'ended' WHERE user_a_id = ? OR user_b_id = ?",
                 (user_id, user_id),
             )
-            self._conn.commit()
             if user_id in DEMO_USERS:
                 self.ensure_demo_seed()
 
@@ -967,7 +894,7 @@ class WingmateDB:
     ) -> dict[str, Any]:
         report_id = f"rep_{uuid.uuid4().hex[:10]}"
         created = _now_iso()
-        with self._lock:
+        with self._write():
             self._conn.execute(
                 """
                 INSERT INTO safety_reports (report_id, reporter_id, target_id, action, reason, created_at)
@@ -983,7 +910,6 @@ class WingmateDB:
                     """,
                     (_now_iso(), reporter_id, target_id, target_id, reporter_id),
                 )
-            self._conn.commit()
         return {
             "report_id": report_id,
             "reporter_id": reporter_id,
@@ -1008,7 +934,7 @@ class WingmateDB:
     ) -> dict[str, Any]:
         cid = conv_id or f"conv_{uuid.uuid4().hex[:10]}"
         created = _now_iso()
-        with self._lock:
+        with self._write():
             self._conn.execute(
                 """
                 INSERT INTO agent_conversations (conv_id, user_a_id, user_b_id, messages_json, mode, status, created_at)
@@ -1020,7 +946,6 @@ class WingmateDB:
                 """,
                 (cid, user_a_id, user_b_id, json.dumps(messages), mode, status, created),
             )
-            self._conn.commit()
         return {
             "conv_id": cid,
             "user_a_id": user_a_id,
@@ -1051,10 +976,10 @@ class WingmateDB:
     def list_conversations_for_user(self, user_id: str) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
-                """
+                f"""
                 SELECT * FROM agent_conversations
                 WHERE user_a_id = ? OR user_b_id = ?
-                ORDER BY rowid DESC LIMIT 20
+                ORDER BY {self._insertion_order} DESC LIMIT 20
                 """,
                 (user_id, user_id),
             ).fetchall()
@@ -1086,7 +1011,7 @@ class WingmateDB:
     ) -> dict[str, Any]:
         intro_id = f"intro_{uuid.uuid4().hex[:10]}"
         created = _now_iso()
-        with self._lock:
+        with self._write():
             self._conn.execute(
                 """
                 INSERT INTO introductions (
@@ -1104,7 +1029,6 @@ class WingmateDB:
                     created,
                 ),
             )
-            self._conn.commit()
         return self.get_introduction(intro_id)  # type: ignore[return-value]
 
     def get_introduction(self, intro_id: str) -> dict[str, Any] | None:
@@ -1119,10 +1043,10 @@ class WingmateDB:
     def list_introductions_for_user(self, user_id: str) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
-                """
+                f"""
                 SELECT * FROM introductions
                 WHERE user_a_id = ? OR user_b_id = ?
-                ORDER BY rowid DESC LIMIT 20
+                ORDER BY {self._insertion_order} DESC LIMIT 20
                 """,
                 (user_id, user_id),
             ).fetchall()
@@ -1153,26 +1077,24 @@ class WingmateDB:
     ) -> dict[str, Any]:
         if decision not in ("approved", "not_now", "declined"):
             raise ValueError("Decision must be approved, not_now, or declined.")
-        intro = self.get_introduction(intro_id)
-        if not intro:
-            raise ValueError("Introduction not found.")
-        if user_id == intro["user_a_id"]:
-            col = "approval_a"
-        elif user_id == intro["user_b_id"]:
-            col = "approval_b"
-        else:
-            raise PermissionError("User is not part of this introduction.")
-
-        with self._lock:
+        with self._write():
+            intro = self.get_introduction(intro_id)
+            if not intro:
+                raise ValueError("Introduction not found.")
+            if user_id == intro["user_a_id"]:
+                col = "approval_a"
+            elif user_id == intro["user_b_id"]:
+                col = "approval_b"
+            else:
+                raise PermissionError("User is not part of this introduction.")
             self._conn.execute(
                 f"UPDATE introductions SET {col} = ? WHERE intro_id = ?",
                 (decision, intro_id),
             )
-            self._conn.commit()
-        updated = self.get_introduction(intro_id)
-        assert updated is not None
-        if updated["mutual_approved"]:
-            self.get_or_create_world_session(updated)
+            updated = self.get_introduction(intro_id)
+            assert updated is not None
+            if updated["mutual_approved"]:
+                self.get_or_create_world_session(updated)
         return updated
 
     # ------------------------------------------------------------------
@@ -1182,7 +1104,7 @@ class WingmateDB:
         if not intro.get("mutual_approved"):
             raise PermissionError("Both humans must independently approve before entering Lantern Quay.")
 
-        with self._lock:
+        with self._write():
             row = self._conn.execute(
                 "SELECT * FROM world_sessions WHERE intro_id = ? AND status = 'active'",
                 (intro["intro_id"],),
@@ -1220,7 +1142,6 @@ class WingmateDB:
                     now,
                 ),
             )
-            self._conn.commit()
             created = self._conn.execute(
                 "SELECT * FROM world_sessions WHERE session_id = ?", (session_id,)
             ).fetchone()
@@ -1287,7 +1208,7 @@ class WingmateDB:
         apply: Callable[[dict[str, Any]], dict[str, Any]],
     ) -> dict[str, Any]:
         """Apply a participant's choice while holding the lock for the read and write."""
-        with self._lock:
+        with self._write():
             session = self.get_world_session(session_id)
             if not session or session["status"] != "active" or actor not in (
                 session["user_a_id"], session["user_b_id"],
@@ -1297,7 +1218,7 @@ class WingmateDB:
 
     def update_world_session(self, session: dict[str, Any]) -> dict[str, Any]:
         ensure_extra_state(session)
-        with self._lock:
+        with self._write():
             self._conn.execute(
                 """
                 UPDATE world_sessions SET
@@ -1327,9 +1248,8 @@ class WingmateDB:
                     session["session_id"],
                 ),
             )
-            self._conn.commit()
-        refreshed = self.get_world_session(session["session_id"])
-        assert refreshed is not None
+            refreshed = self.get_world_session(session["session_id"])
+            assert refreshed is not None
         return refreshed
 
     def redact_world_for_viewer(
@@ -1370,7 +1290,15 @@ class WingmateDB:
 
         # Attach current round clues for Stargazer Hill & Puzzle Cottage
         extra = ensure_extra_state(view)
+        now = time.time()
+        view["date_wingmate"] = date_wingmate_view(view, viewer_id, now)
+        extra.pop("date_wingmates", None)
+        extra.pop("wingmate_round_revisions", None)
         mg = extra["mini_games"]
+        if view["location"] == "kayak":
+            kayak = mg["kayak"]
+            kayak.setdefault("duration_seconds", KAYAK_DURATION_SECONDS)
+            kayak["timed_out"] = kayak_has_timed_out(kayak, now)
         sg = mg["stargazer"]
         cur_const = CONSTELLATIONS[min(sg["round"], len(CONSTELLATIONS) - 1)]
         sg["current_constellation"] = {

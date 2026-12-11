@@ -28,7 +28,7 @@ from wingmate.mcp_gateway import MCPGateway
 
 def main() -> None:
     settings = load_settings()
-    db = WingmateDB(settings.db_path)
+    db = WingmateDB(settings.db_path, database_url=settings.database_url)
     orchestrator = WingmateOrchestrator(settings)
     gateway = MCPGateway(db, orchestrator, settings)
     session_token = os.environ.get("WINGMATE_MCP_TOKEN", "").strip() or None

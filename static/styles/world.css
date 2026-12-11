@@ -79,6 +79,59 @@
   background: #32625d;
 }
 
+.date-wingmate-intro,
+.date-wingmate {
+  margin: 0 0 16px;
+  padding: 14px 18px;
+  border: 1px solid #b6cbbb;
+  border-radius: 14px;
+  background: #eef4ec;
+  scroll-margin-top: 160px;
+}
+
+.date-wingmate {
+  display: grid;
+  gap: 9px;
+}
+
+.date-wingmate h2 {
+  margin: 0;
+  font: 400 1.75rem/1.1 "Instrument Serif", Georgia, serif;
+}
+
+.date-wingmate p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.date-wingmate-heading p,
+.date-wingmate-actions span,
+.date-wingmate-intro {
+  font-size: 0.9rem;
+}
+
+.date-wingmate-form {
+  display: grid;
+  gap: 8px;
+}
+
+.date-wingmate-form .textarea {
+  min-height: 4rem;
+}
+
+.date-wingmate-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.date-wingmate-note {
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: #fffaf0;
+}
+
 .quay-invitation {
   display: flex;
   flex-wrap: wrap;
@@ -712,6 +765,81 @@
 }
 
 /* Lantern Lab */
+.typing-race {
+  max-width: 44rem;
+  margin: 0 auto;
+  padding: clamp(1.25rem, 4vw, 2.75rem);
+  border: 1px solid #58516a;
+  border-radius: 1.25rem;
+  color: #f8eacf;
+  background: radial-gradient(ellipse at top right, #473453, transparent 68%), #22202e;
+}
+
+.typing-race h2 {
+  color: #ffe4aa;
+  font-size: clamp(1.8rem, 4vw, 2.65rem);
+}
+
+.typing-scoreboard {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin: 1.25rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+.typing-scoreboard li {
+  display: grid;
+  gap: 0.4rem;
+  padding: 0.8rem;
+  border: 1px solid #665b75;
+  border-radius: 0.7rem;
+  background: #2c2638;
+  overflow-wrap: anywhere;
+}
+
+.typing-scoreboard span {
+  color: #e0c6f2;
+  font-variant-numeric: tabular-nums;
+}
+
+.typing-status {
+  color: #ffe4aa;
+}
+
+.typing-form:not([hidden]) {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.typing-passage {
+  margin: 0;
+  padding: 1rem;
+  border-radius: 0.75rem;
+  background: #181621;
+  font: 1.125rem/1.55 monospace;
+}
+
+.typing-form input {
+  width: 100%;
+  border: 1px solid #867698;
+  border-radius: 0.55rem;
+  padding: 0.7rem;
+  background: #181621;
+  color: inherit;
+  font: 1rem/1.5 monospace;
+}
+
+.typing-form progress {
+  width: 100%;
+  accent-color: #ecc683;
+}
+
+.typing-form button {
+  justify-self: start;
+}
+
 .workshop {
   overflow: hidden;
   padding: clamp(18px, 3.5vw, 38px);

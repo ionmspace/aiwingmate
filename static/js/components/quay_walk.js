@@ -268,6 +268,8 @@ export function mountQuayWalk(stage, boot, invite, syncPosition) {
     }
     const moving = updateLocal(dt);
     stride(player, moving, now);
+    player.wingmate.position.y = 1.37 + Math.sin(now / 380) * 0.10;
+    partner.wingmate.position.y = 1.37 + Math.sin(now / 380 + Math.PI) * 0.10;
     for (const { ripple, x } of glints) {
       ripple.position.x = x + Math.sin(now / 900 + x) * 0.22;
     }

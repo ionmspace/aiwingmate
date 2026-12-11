@@ -7,6 +7,7 @@ import random
 import time
 from typing import Any
 
+from .date_wingmates import restart_wingmate_round
 from .gemini_orchestrator import GeminiOrchestrator
 from .schemas import sanitize_text
 from .seed_data import CINEMA_MOVIES, CINEMA_ROUNDS, HEART_TO_HEART_QUESTIONS
@@ -58,6 +59,7 @@ def handle_bowling_action(
     if action == "reset_game":
         from .db import _default_bowling_state
         session["bowling_state"] = _default_bowling_state(session["user_a_id"], session["user_b_id"])
+        restart_wingmate_round(session, "bowling")
         return session
 
     if action == "set_aim":
@@ -201,6 +203,7 @@ def handle_cinema_action(
     if action == "reset_cinema":
         from .db import _default_cinema_state
         session["cinema_state"] = _default_cinema_state()
+        restart_wingmate_round(session, "cinema")
         return session
 
     if action == "lock_pick":

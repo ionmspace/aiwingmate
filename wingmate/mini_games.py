@@ -6,6 +6,8 @@ import time
 from typing import Any
 
 from .app_workshop import new_workshop, run_workshop
+from .date_wingmates import restart_wingmate_round
+from .kayak import kayak_has_timed_out, new_kayak, paddle, ready_kayak
 from .schemas import sanitize_text
 from .seed_data import LANTERN_QUAY_LOCATIONS
 
@@ -66,6 +68,61 @@ SPRINGS_PROMPTS = [
     "What kind of adventure feels fun rather than stressful to you?",
 ]
 
+TYPING_PASSAGES = (
+    "The noodles crossed three times, and Sammy called for Uncle Astra.",
+    "Two lanterns floated down the quay while we waited for our satay.",
+    "I said one more game, and you saved me a seat beneath the stars.",
+)
+
+
+def new_typing_race(round_number: int = 1) -> dict[str, Any]:
+    return {
+        "round": round_number,
+        "passage": TYPING_PASSAGES[(round_number - 1) % len(TYPING_PASSAGES)],
+        "ready": [],
+        "starts_at": None,
+        "finishes": {},
+        "winner": None,
+        "completed": False,
+    }
+
+
+def _play_typing_race(
+    session: dict[str, Any], actor_id: str, action: str, payload: dict[str, Any],
+) -> None:
+    if session["location"] != "typing":
+        raise ValueError("Visit Typing Lanterns together to race.")
+    games = session["extra_state"]["mini_games"]
+    race = games["typing"]
+    if type(payload.get("round")) is not int or payload["round"] != race["round"]:
+        raise ValueError("That typing round has already changed.")
+
+    if action == "next_round" and race["completed"]:
+        games["typing"] = new_typing_race(race["round"] + 1)
+        return
+    if action == "ready":
+        if actor_id not in race["ready"]:
+            race["ready"].append(actor_id)
+            if len(race["ready"]) == 2:
+                race["starts_at"] = time.time() + 4
+        return
+    if action != "finish":
+        raise ValueError("Finish the current race before starting another round.")
+    if actor_id in race["finishes"]:
+        return
+    finished_at = time.time()
+    if race["starts_at"] is None or finished_at < race["starts_at"]:
+        raise ValueError("Wait for the starting lantern.")
+    if payload.get("text") != race["passage"]:
+        raise ValueError("Match the line exactly, including punctuation.")
+
+    race["finishes"][actor_id] = round(finished_at - race["starts_at"], 2)
+    if race["winner"] is None:
+        race["winner"] = actor_id
+    if len(race["finishes"]) == 2:
+        race["completed"] = True
+        _log_activity(session, "typing", "Typing Lanterns", "Both players finished the typing race.")
+
 
 def default_extra_state(user_a_id: str, user_b_id: str) -> dict[str, Any]:
     """Build initial invite and mini-game states."""
@@ -73,6 +130,8 @@ def default_extra_state(user_a_id: str, user_b_id: str) -> dict[str, Any]:
         "pending_invite": None,
         "mini_games": {
             "workshop": new_workshop(user_a_id, user_b_id),
+            "typing": new_typing_race(),
+            "kayak": new_kayak(),
             "cafe": {
                 "server_id": user_a_id,
                 "balancer_id": user_b_id,
@@ -272,6 +331,34 @@ def handle_minigame_action(
     if game_id not in mg:
         raise ValueError(f"Unknown mini-game: {game_id}")
 
+    if game_id == "typing":
+        _play_typing_race(session, actor_id, action, payload)
+        return session
+
+    if game_id == "kayak":
+        game = mg[game_id]
+        if session["location"] != "kayak":
+            raise ValueError("Visit Moonlight Kayaks together to paddle.")
+        trip = payload.get("trip")
+        if action == "new_trip" and type(trip) is int and trip == game["trip"] - 1:
+            return session
+        if type(trip) is not int or trip != game["trip"]:
+            raise ValueError("This kayak trip has already changed.")
+        now = time.time()
+        side = "left" if actor_id == ua else "right"
+        if action == "new_trip" and (game["completed"] or kayak_has_timed_out(game, now)):
+            mg[game_id] = new_kayak(game["trip"] + 1)
+        elif action == "ready":
+            ready_kayak(game, side, now)
+        elif action == "paddle":
+            was_completed = game["completed"]
+            paddle(game, side, payload.get("stroke"), now)
+            if game["completed"] and not was_completed:
+                _log_activity(session, "kayak", "Moonlight Kayaks", "Paddled a tandem kayak to the moonlit dock.")
+        else:
+            raise ValueError("Finish this trip to start another.")
+        return session
+
     if game_id == "workshop":
         if session["location"] != "workshop":
             raise ValueError("Visit Lantern Lab together to work on the app.")
@@ -292,6 +379,7 @@ def handle_minigame_action(
 
     if action == "reset":
         mg[game_id] = default_extra_state(ua, ub)["mini_games"][game_id]
+        restart_wingmate_round(session, game_id)
         return session
 
     g = mg[game_id]

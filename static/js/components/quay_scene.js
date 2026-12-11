@@ -12,9 +12,10 @@ const stalls = [
   ['bowling', -15, -1, 0xb05a4a], ['puzzle', -7.5, -1, 0x776b9b],
   ['cafe', 0, -1, 0x429172], ['stargazer', 7.5, -1, 0x557fb0],
   ['cinema', 15, -1, 0xb16b8b], ['workshop', 18.7, -1, 0x5d99a9],
-  ['lakeside', -15, 1, 0xb68643],
+  ['lakeside', -15, 1, 0xb68643], ['kayak', -18.7, 1, 0x487c81],
   ['meadows', -7.5, 1, 0x829450], ['pier', 0, 1, 0x497b9c],
   ['springs', 7.5, 1, 0x956d91], ['firepepper', 15, 1, 0xba5a3e],
+  ['typing', 18.7, 1, 0x81629e],
 ];
 
 export const avatarStyles = [
@@ -105,7 +106,7 @@ export function buildQuay(locations, startX) {
     const stall = new T.Group();
     stall.position.set(x, 0, side * 5.3);
     stall.rotation.y = side > 0 ? Math.PI : 0;
-    if (id === 'workshop') stall.scale.x = 0.52;
+    if (id === 'workshop' || id === 'typing' || id === 'kayak') stall.scale.x = 0.52;
     scene.add(stall);
     mesh(stall, 'box', 0x735644, 0, 0.09, 0, 4.7, 0.18, 3.5);
     mesh(stall, 'box', color, 0, 1.25, -0.8, 4.35, 2.35, 0.34);
@@ -126,6 +127,19 @@ export function buildQuay(locations, startX) {
       mesh(stall, 'box', 0x254d52, 0, 1.49, 0.54, 2.1, 0.94, 0.28);
       mesh(stall, 'box', 0x8cf5d8, 0, 1.49, 0.69, 1.83, 0.7, 0.02, true);
       mesh(stall, 'box', 0x567c86, 0, 1.01, 0.86, 1.7, 0.08, 0.44);
+    } else if (id === 'kayak') {
+      mesh(stall, 'ball', 0xc77e40, 0, 1.19, 0.72, 2.14, 0.19, 0.26);
+      mesh(stall, 'ball', 0x584033, 0, 1.34, 0.72, 1.47, 0.07, 0.2);
+      for (const x of [-0.63, 0.63]) {
+        mesh(stall, 'box', 0xe3c190, x, 1.47, 0.6, 0.09, 0.93, 0.08).rotation.z = -0.42;
+        mesh(stall, 'ball', 0xf5a856, x + 0.19, 1.91, 0.6, 0.11, 0.24, 0.07);
+      }
+    } else if (id === 'typing') {
+      for (const desk of [-1.04, 1.04]) {
+        mesh(stall, 'box', 0x342b42, desk, 1.28, 0.55, 1.38, 0.62, 0.22);
+        mesh(stall, 'box', 0xffce89, desk, 1.28, 0.69, 1.15, 0.43, 0.04, true);
+        mesh(stall, 'box', 0xd4b3e2, desk, 1.01, 0.91, 1.22, 0.08, 0.42);
+      }
     } else if (id === 'bowling') {
       mesh(stall, 'ball', 0x634585, -0.65, 1.18, 0.67, 0.22, 0.22, 0.22);
       for (const px of [0.15, 0.57, 0.99]) {
@@ -183,7 +197,24 @@ export function buildQuay(locations, startX) {
   player.root.position.set(startX, 0, 0);
   const partner = makeAvatar(scene, mesh, startX < 0 ? liamStyle : mayaStyle);
   partner.root.visible = false;
+  // Each lantern matches the other person's coat.
+  player.wingmate = makeWingmate(player.root, mesh, glowTexture, startX < 0 ? liamStyle : mayaStyle);
+  partner.wingmate = makeWingmate(partner.root, mesh, glowTexture, startX < 0 ? mayaStyle : liamStyle);
   return { scene, player, partner, stops, glints, glowTexture };
+}
+
+function makeWingmate(parent, mesh, glowTexture, { bun }) {
+  const color = bun ? 0x89f8cf : 0xffad94;
+  const lantern = new T.Group();
+  lantern.position.set(0.63, 1.37, -0.38);
+  parent.add(lantern);
+  const glow = new T.Sprite(new T.SpriteMaterial({
+    map: glowTexture, color, transparent: true, blending: T.AdditiveBlending, depthWrite: false,
+  }));
+  glow.scale.setScalar(1.1);
+  lantern.add(glow);
+  mesh(lantern, 'leaves', color, 0, 0, 0, 0.115, 0.16, 0.115, true);
+  return lantern;
 }
 
 export function lanternTexture() {

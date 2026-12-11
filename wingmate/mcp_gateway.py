@@ -7,6 +7,7 @@ from typing import Any
 from .config import Settings
 from .db import WingmateDB
 from .gemini_orchestrator import WingmateOrchestrator
+from .oauth import DRAFT_SCOPE
 from .schemas import extract_approved_profile, sanitize_list, sanitize_text, validate_and_normalize_profile
 
 PROFILE_DRAFT_LISTS = (
@@ -171,6 +172,8 @@ class MCPGateway:
         req_id = payload.get("id")
         method = payload.get("method", "")
         params = payload.get("params") or {}
+        if not isinstance(method, str) or not isinstance(params, dict):
+            return self._err(req_id, -32600, "Invalid MCP request.")
 
         # MCP JSON-RPC notifications (no id) require no JSON-RPC response body
         if method.startswith("notifications/") and req_id is None:
@@ -190,6 +193,10 @@ class MCPGateway:
             if method == "ping":
                 return self._ok(req_id, {})
             if method == "tools/list":
+                if self.settings.mcp_draft_connector:
+                    security = [{"type": "oauth2", "scopes": [DRAFT_SCOPE]}]
+                    tool = {**PROFILE_DRAFT_TOOL, "securitySchemes": security, "_meta": {"securitySchemes": security}}
+                    return self._ok(req_id, {"tools": [tool]})
                 session = self.db.get_session_by_token(auth_token or "")
                 tools = MCP_TOOL_DEFINITIONS
                 if _is_chatgpt_oauth(session):
@@ -232,6 +239,13 @@ class MCPGateway:
         return session
 
     def call_tool(self, name: str, args: dict[str, Any], auth_token: str | None) -> dict[str, Any]:
+        if self.settings.mcp_draft_connector:
+            if name != PROFILE_DRAFT_TOOL["name"]:
+                raise PermissionError("This connector only accepts a private profile draft.")
+            user_id = self.db.get_draft_connector_user(auth_token or "", f"{self.settings.public_base_url}/mcp")
+            if not user_id:
+                raise PermissionError("Sign in to Wingmate to send your private draft.")
+            return self._save_profile_draft(user_id, args)
         session = self.db.get_session_by_token(auth_token or "")
         if name in _PROFILE_WRITE_TOOLS and _is_chatgpt_oauth(session):
             raise PermissionError("Use save_profile_draft, then review and approve fields in Wingmate.")

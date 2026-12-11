@@ -18,7 +18,7 @@ export const PROFILE_REVIEW_FIELDS = [
     label: 'Interests',
     type: 'list',
     placeholder: 'e.g. Astronomy, indie films, nature walks',
-    hint: 'Separate items with commas. Leave blank if you prefer not to share.',
+    hint: 'Leave blank if you prefer to keep these private.',
   },
   {
     key: 'personal_values',
@@ -133,7 +133,7 @@ export function renderMyAi(boot) {
         <h1>Review imported draft</h1>
         <p>Fields from ChatGPT start unchecked. Other fields keep your existing settings.</p>
         ${warnings.length ? `<p class="myai-warning-box">${warnings.map(escapeHtml).join(' ')}</p>` : ''}
-        ${renderFieldApprovalForm(profile, approvedFields, filled.filter(({ key }) => approvedFields[key]).length, filled.length, false, 'mcp')}
+        ${renderFieldApprovalForm(profile, approvedFields, filled.filter(({ key }) => approvedFields[key]).length, filled.length, false)}
         <button type="button" class="btn btn-sm btn-outline" id="btn-exit-mcp-review">Back to My AI</button>
         <button type="button" class="btn btn-sm btn-outline" id="btn-discard-mcp-draft">Discard draft</button>
       </section>
@@ -141,18 +141,16 @@ export function renderMyAi(boot) {
   } else if (step === 'start') {
     mainContent = renderStartStep(boot, providers);
   } else if (step === 'choose_ai' || !selectedProvider) {
-    mainContent = renderChooseAiStep(boot, providers);
-  } else if (step === 'choose_path') {
-    mainContent = renderChoosePathStep(boot, selectedProvider);
+    mainContent = renderDraftChat(boot, providers);
   } else if (step === 'connect') {
     mainContent = renderDirectConnectStep(boot, selectedProvider);
   } else {
-    mainContent = renderProfileImportStep(boot, selectedProvider);
+    mainContent = renderDraftChat(boot, providers, selectedProvider);
   }
 
-  return `
-    <div class="myai-shell">
-      ${step !== 'mcp_review' && (boot.profile_draft || step === 'start' || step === 'connect') ? `
+  const importing = step === 'choose_ai' || step === 'import';
+  const draftPanel = step !== 'mcp_review' && (boot.profile_draft || step === 'start' || step === 'connect' || importing)
+    ? `
         <section class="card myai-step-card">
           <h2>Draft from ChatGPT</h2>
           <p>${boot.profile_draft ? 'A private draft is ready to review.' : 'Sent a draft from ChatGPT? Check here to open it.'}</p>
@@ -160,10 +158,15 @@ export function renderMyAi(boot) {
             ${boot.profile_draft ? 'Review imported draft' : 'Check for a draft'}
           </button>
         </section>
-      ` : ''}
+      ` : '';
+  return `
+    <div class="myai-shell">
+      ${state.profileImportFromProfile && !importing ? '<button class="btn btn-outline" type="button" data-nav="profile">Back to profile</button>' : ''}
+      ${importing ? '' : draftPanel}
       ${mainContent}
-      ${renderPrivacyPromiseBanner()}
-      ${renderAdvancedSection(boot, providers)}
+      ${importing ? draftPanel : ''}
+      ${importing ? '' : renderPrivacyPromiseBanner()}
+      ${importing ? '' : renderAdvancedSection(boot, providers)}
     </div>
   `;
 }
@@ -232,298 +235,98 @@ function renderStartStep(boot, providers) {
   `;
 }
 
-function renderChooseAiStep(boot, providers) {
-  return `
-    <section class="card myai-step-card">
-      <div class="myai-step-header">
-        <div>
-          <span class="pill-badge badge-lavender" style="margin-bottom:8px;">Step 1 of 2</span>
-          <h1>Which AI do you use?</h1>
-          <p class="muted" style="margin-bottom:0;">
-            Pick the assistant you already chat with. We’ll show the simplest way to bring your profile over.
-          </p>
-        </div>
-        <button type="button" class="btn btn-sm btn-outline" data-myai-step="start">
-          ← Back
-        </button>
-      </div>
+function renderDraftChat(boot, providers, provider = null) {
+  const source = provider?.id === 'other' ? 'your assistant' : escapeHtml(provider?.name);
+  const draft = provider ? state.myAiDraft : null;
+  const filled = draft ? PROFILE_REVIEW_FIELDS.filter(({ key }) => Boolean(draft.profile[key]?.length)) : [];
+  const conversation = `
+    <ol class="profile-chat-history" aria-label="Profile import conversation">
+      <li><p class="profile-bubble">Which AI do you use?</p></li>
+      ${provider ? `
+        <li><p class="profile-bubble profile-answer">${escapeHtml(provider.name)}</p></li>
+        <li>
+          <div class="profile-bubble myai-copy-bubble">
+            <p>Copy this prompt into a chat with ${source}. Bring back the profile it makes for you.</p>
+            <button type="button" class="btn btn-primary" id="btn-copy-prompt">Copy prompt</button>
+            <details class="myai-chat-prompt">
+              <summary>Read the prompt</summary>
+              <blockquote class="myai-prompt-quote" id="portable-prompt-box">${escapeHtml(boot.portable_prompt)}</blockquote>
+            </details>
+            <p id="myai-copy-status" class="myai-chat-copy-status" role="status"></p>
+          </div>
+        </li>
+        <li><p class="profile-bubble" id="myai-paste-title">Paste your draft here when you are ready.</p></li>
+        ${draft ? `
+          <li><p class="profile-bubble profile-answer">Here’s my draft.</p></li>
+          <li><p class="profile-bubble">Check over your draft and choose which details your Wingmate can use.</p></li>
+        ` : ''}
+      ` : ''}
+    </ol>`;
 
-      <div class="myai-provider-grid">
-        ${providers
-          .map((p) => {
-            const verifiedConn = getProviderVerifiedConnection(boot, p.id);
-            const isSelected = state.myAiProvider === p.id;
-            return `
-              <button
-                type="button"
-                class="myai-provider-tile ${isSelected ? 'selected' : ''}"
-                data-pick-ai="${escapeHtml(p.id)}"
-              >
-                <div class="myai-provider-top">
-                  <span class="myai-provider-icon">${escapeHtml(p.icon)}</span>
-                  ${
-                    verifiedConn
-                      ? `<span class="pill-badge badge-live">Connected</span>`
-                      : ''
-                  }
-                </div>
-                <div class="myai-provider-name">${escapeHtml(p.name)}</div>
-                <div class="myai-provider-tagline">${escapeHtml(p.tagline || '')}</div>
-              </button>
-            `;
-          })
-          .join('')}
+  const responses = provider ? `
+    <form id="myai-paste-form" class="profile-chat-form">
+      <textarea id="import-reply-input" class="textarea" rows="4" aria-labelledby="myai-paste-title"
+                placeholder="Paste your profile draft" required>${escapeHtml(state.myAiRawPaste || '')}</textarea>
+      <div class="profile-actions">
+        <button type="submit" class="btn btn-primary" id="btn-parse-reply">Review my draft</button>
+        <button type="button" class="btn btn-outline" id="btn-load-sample-reply">Use an example</button>
       </div>
-    </section>
-  `;
-}
+      <p id="myai-paste-error" class="profile-chat-error" role="alert" hidden></p>
+    </form>` : `
+    <div class="profile-actions" role="group" aria-label="Choose your AI">
+      ${providers.map((item) => `<button type="button" class="btn btn-outline" data-pick-ai="${escapeHtml(item.id)}">${escapeHtml(item.name)}</button>`).join('')}
+    </div>`;
 
-function renderChoosePathStep(boot, provider) {
-  const env = getDirectConnectEnv(boot);
-  const supportsDirect = Boolean(provider.direct_connect_supported);
-  const verifiedConn = getProviderVerifiedConnection(boot, provider.id);
+  const review = draft ? `
+    <section class="profile-panel myai-chat-review" id="draft-chat-review" tabindex="-1">
+      ${draft.warnings?.length ? `<p class="myai-warning-box">${escapeHtml(draft.warnings.join(' '))}</p>` : ''}
+      ${renderFieldApprovalForm(draft.profile, draft.approvedFields,
+        filled.filter(({ key }) => draft.approvedFields[key]).length, filled.length, draft.isFreshImport)}
+    </section>` : '';
 
   return `
-    <section class="card myai-step-card">
-      <div class="myai-step-header">
-        <div>
-          <div class="myai-breadcrumb">
-            <span class="pill-badge badge-lavender">Step 2 of 2</span>
-            <span class="pill-badge badge-peach">${escapeHtml(provider.icon)} ${escapeHtml(provider.name)}</span>
-          </div>
-          <h1>How would you like to use ${escapeHtml(provider.name)}?</h1>
-          <p class="muted" style="margin-bottom:0;">
-            ${
-              supportsDirect
-                ? 'Choose the recommended profile import, or connect directly if you prefer.'
-                : 'Profile import works right away with no setup in the other app.'
-            }
-          </p>
-        </div>
-        <button type="button" class="btn btn-sm btn-outline" data-myai-step="choose_ai">
-          Change AI
-        </button>
+    <div class="profile-page profile-setup social-page myai-import-chat">
+      <header class="profile-hero profile-setup-hero"><div><h1>Bring a profile draft</h1></div></header>
+      <section class="profile-panel profile-chat">
+        ${conversation}
+        ${draft ? `<details class="myai-chat-edit"><summary>Edit the pasted draft</summary>${responses}</details>` : responses}
+      </section>
+      ${review}
+      <div class="profile-actions myai-chat-options">
+        ${provider ? '<button type="button" class="btn btn-outline" data-myai-step="choose_ai">Change AI</button>' : ''}
+        ${provider?.direct_connect_supported ? '<button type="button" class="btn btn-outline" data-myai-step="connect">Direct connection setup</button>' : ''}
+        ${state.profileImportFromProfile
+          ? '<button type="button" class="btn btn-outline" data-nav="profile">Back to profile</button>'
+          : '<button type="button" class="btn btn-outline" data-myai-step="start">Back to My AI</button>'}
       </div>
-
-      <div class="myai-path-grid ${supportsDirect ? '' : 'single-path'}">
-        <article class="myai-path-card recommended">
-          <div>
-            <div class="myai-path-badges">
-              <span class="pill-badge badge-sage">Recommended</span>
-              <span class="pill-badge badge-peach">Under 1 minute</span>
-            </div>
-            <h3>Bring a profile from my AI</h3>
-            <p class="muted">
-              Copy one short prompt into ${escapeHtml(provider.name)}, paste the draft back here, edit anything you like, and approve each field before it’s shared.
-            </p>
-            <ul class="myai-clean-list">
-              <li>No API key or chat-history export</li>
-              <li>Leaves anything uncertain blank</li>
-              <li>You explicitly approve every field before sharing</li>
-            </ul>
-          </div>
-          <div>
-            <button type="button" class="btn btn-primary" data-myai-step="import">
-              Bring a profile from ${escapeHtml(provider.name)} →
-            </button>
-          </div>
-        </article>
-
-        ${
-          supportsDirect
-            ? `
-              <article class="myai-path-card">
-                <div>
-                  <div class="myai-path-badges">
-                    <span class="pill-badge badge-lavender">Optional</span>
-                    ${
-                      verifiedConn
-                        ? `<span class="pill-badge badge-live">Connected</span>`
-                        : !env.direct_connect_ready
-                          ? `<span class="pill-badge badge-simulated">Unavailable locally</span>`
-                          : `<span class="pill-badge badge-coral">Needs setup in ${escapeHtml(provider.name)}</span>`
-                    }
-                  </div>
-                  <h3>Connect directly</h3>
-                  <p class="muted">
-                    ${
-                      !env.direct_connect_ready
-                        ? escapeHtml(env.unavailable_reason)
-                        : `Link ${escapeHtml(provider.name)} directly to your Wingmate account after signing in and running a quick connection check.`
-                    }
-                  </p>
-                  <ul class="myai-clean-list">
-                    <li>Never grants access to your past chats</li>
-                    <li>Never shares your profile automatically</li>
-                    <li>Revoke access anytime with one click</li>
-                  </ul>
-                </div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                  ${
-                    !env.direct_connect_ready && !verifiedConn
-                      ? `
-                        <button type="button" class="btn btn-outline" data-myai-step="connect">
-                          Why it’s unavailable
-                        </button>
-                      `
-                      : `
-                        <button type="button" class="btn btn-outline" data-myai-step="connect">
-                          ${verifiedConn ? 'Manage connection →' : `Connect ${escapeHtml(provider.name)} directly →`}
-                        </button>
-                      `
-                  }
-                </div>
-              </article>
-            `
-            : `
-              <div class="myai-info-note">
-                <strong>Why isn’t Connect directly shown for ${escapeHtml(provider.name)}?</strong>
-                <p class="muted" style="margin:6px 0 0;">
-                  ${escapeHtml(
-                    provider.direct_connect_unavailable_reason ||
-                      'Direct connection isn’t ready for this assistant yet. Bringing a profile works right away with no API key or chat-history export.'
-                  )}
-                </p>
-              </div>
-            `
-        }
-      </div>
-    </section>
-  `;
+    </div>`;
 }
 
-function renderProfileImportStep(boot, provider) {
-  const existingProfile = boot.profile || {};
-  const draftState = state.myAiDraft;
-  const activeProfile = draftState ? draftState.profile : existingProfile;
-  const showReviewForm = Boolean(draftState);
-
-  const approvedMap = draftState
-    ? draftState.approvedFields
-    : buildApprovedMapFromSaved(existingProfile);
-
-  const filledCount = PROFILE_REVIEW_FIELDS.filter((f) => {
-    const val = activeProfile[f.key];
-    return Array.isArray(val) ? val.length > 0 : Boolean(String(val || '').trim());
-  }).length;
-
-  const approvedCount = PROFILE_REVIEW_FIELDS.filter((f) => {
-    const val = activeProfile[f.key];
-    const hasVal = Array.isArray(val) ? val.length > 0 : Boolean(String(val || '').trim());
-    return hasVal && Boolean(approvedMap[f.key]);
-  }).length;
-
+export function renderDraftPoint(label, value = '') {
   return `
-    <section class="card myai-step-card">
-      <div class="myai-step-header">
-        <div>
-          <div class="myai-breadcrumb">
-            <span class="pill-badge badge-sage">Recommended</span>
-            <span class="pill-badge badge-peach">${escapeHtml(provider.icon)} ${escapeHtml(provider.name)}</span>
-          </div>
-          <h1>Bring a profile from ${escapeHtml(provider.name)}</h1>
-          <p class="muted" style="margin-bottom:0;">
-            No API key or chat-history export. Copy one prompt, paste the reply, edit freely, and approve each field before sharing.
-          </p>
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          ${
-            provider.direct_connect_supported
-              ? `<button type="button" class="btn btn-sm btn-outline" data-myai-step="connect">Connect directly instead</button>`
-              : ''
-          }
-          <button type="button" class="btn btn-sm btn-outline" data-myai-step="choose_ai">Change AI</button>
-        </div>
-      </div>
-
-      <div class="myai-import-steps">
-        <div class="myai-subcard card-peach">
-          <div class="myai-subcard-head">
-            <h3>1. Copy this prompt into ${escapeHtml(provider.name)}</h3>
-            <span class="pill-badge badge-sage">Private by design</span>
-          </div>
-          <p class="muted" style="font-size:0.9rem;">
-            Paste this into a normal chat with ${escapeHtml(provider.name)}. It only uses what you’ve chosen to share and leaves anything uncertain blank.
-          </p>
-          <blockquote class="myai-prompt-quote" id="portable-prompt-box">${escapeHtml(boot.portable_prompt)}</blockquote>
-          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
-            <button type="button" class="btn btn-primary" id="btn-copy-prompt">
-              📋 Copy prompt
-            </button>
-            <span class="muted" style="font-size:0.84rem;">No API key or chat-history export required.</span>
-          </div>
-        </div>
-
-        <div class="myai-subcard">
-          <div class="myai-subcard-head">
-            <h3>2. Paste ${escapeHtml(provider.name)}’s reply</h3>
-            <span class="pill-badge badge-lavender">Nothing shared yet</span>
-          </div>
-          <p class="muted" style="font-size:0.9rem;">
-            Paste the draft below. We’ll organize it into editable fields and strip any accidental contact info or private details automatically.
-          </p>
-          <textarea
-            id="import-reply-input"
-            class="textarea"
-            style="min-height:145px;"
-            placeholder="Paste what ${escapeHtml(provider.name)} wrote here...&#10;&#10;For example:&#10;Interests: astronomy, nature trails, indie films&#10;Values: empathy, curiosity, kindness&#10;Activities I enjoy: cooperative games, coffee walks, cosy movie nights"
-          >${escapeHtml(state.myAiRawPaste || '')}</textarea>
-          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px;">
-            <button type="button" class="btn btn-secondary" id="btn-parse-reply">
-              ✨ Review draft fields
-            </button>
-            <button type="button" class="btn btn-sm btn-outline" id="btn-load-sample-reply">
-              Try with an example
-            </button>
-            ${
-              !showReviewForm
-                ? `<button type="button" class="btn btn-sm btn-outline" id="btn-edit-current-profile">
-                     Edit my current fields instead
-                   </button>`
-                : ''
-            }
-          </div>
-          ${
-            draftState?.warnings?.length
-              ? `<div class="myai-warning-box" id="import-warnings">
-                   <strong>Privacy check:</strong> ${escapeHtml(draftState.warnings.join(' '))}
-                 </div>`
-              : `<div id="import-warnings"></div>`
-          }
-        </div>
-      </div>
-
-      ${
-        showReviewForm
-          ? renderFieldApprovalForm(activeProfile, approvedMap, approvedCount, filledCount, draftState.isFreshImport)
-          : ''
-      }
-    </section>
-  `;
+    <li class="myai-draft-point" data-myai-point>
+      <span class="myai-point-text">${escapeHtml(value)}</span>
+      <textarea class="textarea myai-point-editor" rows="2" data-myai-value
+                aria-label="${escapeHtml(label)} point" hidden>${escapeHtml(value)}</textarea>
+      <button type="button" class="myai-point-action" data-myai-edit aria-label="Edit point" title="Edit point">
+        <span aria-hidden="true">✎</span>
+      </button>
+      <button type="button" class="myai-point-action" data-myai-remove aria-label="Remove point" title="Remove point">
+        <span aria-hidden="true">×</span>
+      </button>
+    </li>`;
 }
 
-function buildApprovedMapFromSaved(profile) {
-  const map = {};
-  const prov = profile?.information_provenance || {};
-  const fields = profile?.sharing_permissions?.fields || {};
-  for (const f of PROFILE_REVIEW_FIELDS) {
-    const val = profile?.[f.key];
-    const hasVal = Array.isArray(val) ? val.length > 0 : Boolean(String(val || '').trim());
-    map[f.key] = hasVal && prov[f.key] === 'approved' && Boolean(fields[f.key]);
-  }
-  return map;
-}
-
-function renderFieldApprovalForm(p, approvedMap, approvedCount, filledCount, isFreshImport, source = 'paste') {
+function renderFieldApprovalForm(p, approvedMap, approvedCount, filledCount, isFreshImport) {
   return `
     <form id="friendly-profile-form" class="myai-review-form">
       <div class="myai-review-head">
         <div>
-          <h3>${source === 'paste' ? '3. ' : ''}Edit &amp; approve each field before it’s shared</h3>
+          <h3>Review your profile draft</h3>
           <p class="muted" style="margin-bottom:0;font-size:0.9rem;">
             ${
               isFreshImport
-                ? 'Every field starts unchecked. Review and edit the text, then check only the fields you want to share with Wingmate.'
+                ? 'New draft details start unchecked. Existing details carried over from your profile keep their sharing settings.'
                 : 'Edit any field below and choose exactly which fields are approved for sharing.'
             }
           </p>
@@ -554,13 +357,11 @@ function renderFieldApprovalForm(p, approvedMap, approvedCount, filledCount, isF
       <div class="myai-field-grid">
         ${PROFILE_REVIEW_FIELDS.map((field) => {
           const rawVal = p[field.key];
-          const textVal =
-            field.type === 'list'
-              ? Array.isArray(rawVal)
-                ? rawVal.join(', ')
-                : String(rawVal || '')
-              : String(rawVal || '');
-          const hasVal = Boolean(textVal.trim());
+          const textVal = String(rawVal || '').trim();
+          const points = field.type === 'list'
+            ? (Array.isArray(rawVal) ? rawVal : textVal.split(',')).map((value) => value.trim()).filter(Boolean)
+            : textVal ? [textVal] : [];
+          const hasVal = points.length > 0;
           const isApproved = hasVal && Boolean(approvedMap[field.key]);
           const chipClass = isApproved
             ? 'badge-sage'
@@ -576,18 +377,22 @@ function renderFieldApprovalForm(p, approvedMap, approvedCount, filledCount, isF
           return `
             <div class="myai-field-card ${isApproved ? 'is-approved' : ''}" data-field-card="${escapeHtml(field.key)}">
               <div class="field-label">
-                <label for="myai-field-${escapeHtml(field.key)}">${escapeHtml(field.label)}</label>
+                ${field.required
+                  ? `<label for="myai-field-${field.key}">${escapeHtml(field.label)}</label>`
+                  : `<span id="myai-field-${field.key}">${escapeHtml(field.label)}</span>`}
                 <span class="pill-badge ${chipClass}" data-field-badge="${escapeHtml(field.key)}">${chipText}</span>
               </div>
-              <input
-                id="myai-field-${escapeHtml(field.key)}"
-                class="input"
-                data-myai-input="${escapeHtml(field.key)}"
-                data-field-type="${escapeHtml(field.type)}"
-                value="${escapeHtml(textVal)}"
-                placeholder="${escapeHtml(field.placeholder)}"
-                ${field.required ? 'required' : ''}
-              />
+              ${field.required ? `
+                <input id="myai-field-${field.key}" class="input" data-myai-value
+                       value="${escapeHtml(textVal)}" placeholder="${escapeHtml(field.placeholder)}" required />
+              ` : `
+                <ul class="myai-draft-points" aria-labelledby="myai-field-${field.key}">
+                  ${points.map((point) => renderDraftPoint(field.label, point)).join('')}
+                </ul>
+                <button type="button" class="btn btn-sm btn-outline" data-myai-add
+                        aria-label="Add to ${escapeHtml(field.label)}"
+                        ${field.type === 'text' && hasVal ? 'hidden' : ''}>+ Add point</button>
+              `}
               <div class="myai-field-hint">${escapeHtml(field.hint)}</div>
               <label class="myai-approve-toggle">
                 <input
@@ -627,7 +432,7 @@ function renderDirectConnectStep(boot, provider) {
   const verifyFeedback = state.myAiVerifyStatus?.[provider.id] || null;
 
   if (!provider.direct_connect_supported) {
-    return renderChoosePathStep(boot, provider);
+    return renderDraftChat(boot, boot.providers || [], provider);
   }
 
   return `
@@ -862,7 +667,7 @@ function renderAdvancedSection(boot, providers) {
                   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
                     <h3>Endpoint details (Remote MCP &amp; OAuth 2.1)</h3>
                     <span class="pill-badge ${env.direct_connect_ready ? 'badge-live' : 'badge-simulated'}">
-                      ${env.direct_connect_ready ? 'HTTPS Ready' : 'Localhost / HTTP'}
+                      ${env.direct_connect_ready ? 'Direct link configured' : 'Direct link unavailable'}
                     </span>
                   </div>
                   <p class="muted" style="font-size:0.85rem;">

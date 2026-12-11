@@ -4,7 +4,9 @@ export const state = {
   route: 'home',
   quayView: 'walk',
   authTab: 'login', // 'login' | 'register'
-  myAiStep: 'start', // 'start' | 'choose_ai' | 'choose_path' | 'import' | 'connect'
+  profileSetup: null,
+  profileImportFromProfile: false,
+  myAiStep: 'start', // 'start' | 'choose_ai' | 'import' | 'connect' | 'mcp_review'
   myAiProvider: null, // 'chatgpt' | 'claude' | 'gemini' | 'other'
   myAiRawPaste: '',
   myAiDraft: null, // { profile, warnings, approvedFields, isFreshImport }

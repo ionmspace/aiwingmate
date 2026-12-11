@@ -6,12 +6,31 @@ import base64
 import hashlib
 import html
 import hmac
+import re
 from typing import Any
 from urllib.parse import urlencode, urlparse
 
 from .db import WingmateDB
 
 DEFAULT_SCOPE = "wingmate:mcp"
+DRAFT_SCOPE = "wingmate:profile_draft"
+DRAFT_TOKEN_SECONDS = 86400
+
+
+def is_chatgpt_callback(uri: str) -> bool:
+    """Only accept ChatGPT's stable and per-connector callback URLs."""
+    try:
+        parsed = urlparse(uri)
+    except ValueError:
+        return False
+    return bool(
+        parsed.scheme == "https" and parsed.netloc == "chatgpt.com"
+        and not (parsed.params or parsed.query or parsed.fragment)
+        and (
+            parsed.path == "/connector_platform_oauth_redirect"
+            or re.fullmatch(r"/connector/oauth/[A-Za-z0-9_-]{1,200}", parsed.path)
+        )
+    )
 
 
 def is_safe_redirect_uri(uri: str) -> bool:
@@ -27,19 +46,19 @@ def is_safe_redirect_uri(uri: str) -> bool:
     return False
 
 
-def build_protected_resource_metadata(origin: str) -> dict[str, Any]:
+def build_protected_resource_metadata(origin: str, *, draft_only: bool = False) -> dict[str, Any]:
     """RFC 9728 OAuth Protected Resource Metadata for /mcp."""
     base = origin.rstrip("/")
     return {
         "resource": f"{base}/mcp",
         "authorization_servers": [base],
         "bearer_methods_supported": ["header"],
-        "scopes_supported": [DEFAULT_SCOPE],
-        "resource_documentation": f"{base}/",
+        "scopes_supported": [DRAFT_SCOPE if draft_only else DEFAULT_SCOPE],
+        **({} if draft_only else {"resource_documentation": f"{base}/"}),
     }
 
 
-def build_auth_server_metadata(origin: str) -> dict[str, Any]:
+def build_auth_server_metadata(origin: str, *, draft_only: bool = False) -> dict[str, Any]:
     """RFC 8414 OAuth 2.0 Authorization Server Metadata."""
     base = origin.rstrip("/")
     return {
@@ -50,9 +69,10 @@ def build_auth_server_metadata(origin: str) -> dict[str, Any]:
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code"],
         "code_challenge_methods_supported": ["S256"],
-        "token_endpoint_auth_methods_supported": ["none", "client_secret_post"],
-        "scopes_supported": [DEFAULT_SCOPE],
-        "client_id_metadata_document_supported": True,
+        "token_endpoint_auth_methods_supported": ["none"] if draft_only else ["none", "client_secret_post"],
+        "scopes_supported": [DRAFT_SCOPE if draft_only else DEFAULT_SCOPE],
+        "client_id_metadata_document_supported": not draft_only,
+        **({"revocation_endpoint": f"{base}/oauth/revoke"} if draft_only else {}),
     }
 
 
@@ -66,13 +86,15 @@ def verify_pkce_s256(code_verifier: str, expected_challenge: str) -> bool:
 
 
 def resolve_client_and_redirect(
-    db: WingmateDB, client_id: str, redirect_uri: str
+    db: WingmateDB, client_id: str, redirect_uri: str, *, draft_only: bool = False
 ) -> dict[str, Any]:
     """Validate either a dynamically registered client or a CIMD HTTPS URL client_id."""
     if not client_id or not redirect_uri:
         raise ValueError("Missing client_id or redirect_uri.")
     if not is_safe_redirect_uri(redirect_uri):
         raise ValueError("redirect_uri must be HTTPS (or localhost for local development).")
+    if draft_only and not is_chatgpt_callback(redirect_uri):
+        raise ValueError("Use the ChatGPT callback URL registered for this connector.")
 
     registered = db.get_oauth_client(client_id)
     if registered:
@@ -83,7 +105,7 @@ def resolve_client_and_redirect(
 
     # Support ChatGPT Client ID Metadata Documents (CIMD) where client_id is an HTTPS URL
     parsed_cid = urlparse(client_id)
-    if parsed_cid.scheme == "https" and parsed_cid.netloc:
+    if not draft_only and parsed_cid.scheme == "https" and parsed_cid.netloc:
         return {
             "client_id": client_id,
             "client_name": parsed_cid.netloc,
@@ -116,6 +138,7 @@ def render_oauth_consent_html(
     resource: str,
     error_message: str = "",
     signed_in_name: str = "",
+    draft_only: bool = False,
 ) -> str:
     """Render a warm, branded Wingmate OAuth 2.1 sign-in & consent page."""
     esc = html.escape
@@ -142,7 +165,25 @@ def render_oauth_consent_html(
       <button type="submit" class="btn btn-primary">Authorize as {esc(signed_in_name)}</button>
     </form>
     <hr class="divider" />
-    """ if signed_in_name else ""
+    """ if signed_in_name and not draft_only else ""
+    demo_approval = f"""
+    <hr class="divider" />
+    <form method="POST" action="/oauth/authorize" style="display:flex;gap:8px;">
+      {hidden_fields}
+      <input type="hidden" name="decision" value="demo_approve" />
+      <button type="submit" name="demo_user_id" value="user_a" class="btn btn-secondary">🦊 Demo: Authorize as Maya</button>
+      <button type="submit" name="demo_user_id" value="user_b" class="btn btn-secondary">🦦 Demo: Authorize as Liam</button>
+    </form>
+    """ if not draft_only else ""
+    permissions = (
+        "<p>Sign in with your Wingmate email and password. ChatGPT can send a draft for you to review in Wingmate. "
+        "Your draft stays private until you choose what to share.</p>"
+        if draft_only else (
+            f"<p>Sign in to link {esc(client_name)} with Wingmate. Choose exactly which profile fields to share in My AI.</p>"
+            "<ul><li>Access is limited to approved profile fields</li>"
+            "<li>You can verify or revoke this connection in My AI</li></ul>"
+        )
+    )
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -190,30 +231,19 @@ def render_oauth_consent_html(
   <div class="card">
     <div class="badge">🏮 Wingmate Connection Consent</div>
     <h1>Connect {esc(client_name)} to Wingmate</h1>
-    <p>Sign in to link {esc(client_name)} with Wingmate. Connecting <strong>never</strong> grants access to your past chats or permission to share a profile automatically.</p>
-    <ul>
-      <li>Only accesses profile fields you <strong>explicitly approve</strong></li>
-      <li>Never reads your chat history or requests personal API keys</li>
-      <li>You can verify or revoke this connection anytime in My AI</li>
-    </ul>
+    {permissions}
     {err_html}
     {web_approval}
     <form method="POST" action="/oauth/authorize">
       {hidden_fields}
       <input type="hidden" name="decision" value="approve" />
       <label for="email">Wingmate Email</label>
-      <input id="email" name="email" type="email" placeholder="maya@wingmate.demo or your account" required />
+      <input id="email" name="email" type="email" autocomplete="username" required />
       <label for="password">Password</label>
-      <input id="password" name="password" type="password" placeholder="Password (demo: wingmate123)" required />
-      <button type="submit" class="btn btn-primary">Sign In &amp; Authorize MCP Access</button>
+      <input id="password" name="password" type="password" autocomplete="current-password" required />
+      <button type="submit" class="btn btn-primary">{'Allow private drafts' if draft_only else 'Sign In &amp; Authorize MCP Access'}</button>
     </form>
-    <hr class="divider" />
-    <form method="POST" action="/oauth/authorize" style="display:flex;gap:8px;">
-      {hidden_fields}
-      <input type="hidden" name="decision" value="demo_approve" />
-      <button type="submit" name="demo_user_id" value="user_a" class="btn btn-secondary">🦊 Demo: Authorize as Maya</button>
-      <button type="submit" name="demo_user_id" value="user_b" class="btn btn-secondary">🦦 Demo: Authorize as Liam</button>
-    </form>
+    {demo_approval}
     <form method="POST" action="/oauth/authorize">
       {hidden_fields}
       <input type="hidden" name="decision" value="deny" />

@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+OPENAI_SECRET_REFERENCE = re.compile(
+    r"(?:projects/[^/]+/secrets/)?OPENAI_API_KEY(?::(?:latest|\d+)|/versions/(?:latest|\d+))?",
+    re.IGNORECASE,
+)
 
 
 def _load_dotenv(dotenv_path: Path) -> None:
@@ -58,16 +63,24 @@ class Settings:
     google_client_secret: str = ""
     chatgpt_client_id: str = ""
     chatgpt_client_secret: str = ""
+    database_url: str = field(default="", repr=False)
+    mcp_public_enabled: bool = False
+    mcp_draft_connector: bool = False
 
     @property
     def gemini_enabled(self) -> bool:
         return bool(self.gemini_api_key.strip())
 
     @property
+    def openai_enabled(self) -> bool:
+        key = self.openai_api_key.strip()
+        return bool(key and not OPENAI_SECRET_REFERENCE.fullmatch(key))
+
+    @property
     def active_ai_provider(self) -> str:
         if self.ai_provider == "simulated":
             return "simulated_fallback"
-        if self.ai_provider in ("auto", "openai") and self.openai_api_key.strip():
+        if self.ai_provider in ("auto", "openai") and self.openai_enabled:
             return "openai"
         if self.ai_provider in ("auto", "gemini") and self.gemini_enabled:
             return "gemini"
@@ -97,9 +110,11 @@ def _int_env(name: str, default: int, minimum: int = 1, maximum: int = 10000) ->
 def load_settings() -> Settings:
     """Build current Settings from environment variables."""
     _load_dotenv(BASE_DIR / ".env")
+    database_url = os.environ.get("WINGMATE_DATABASE_URL", "").strip()
     db_raw = os.environ.get("WINGMATE_DB_PATH", "").strip()
     db_path = Path(db_raw) if db_raw else BASE_DIR / "data" / "wingmate.db"
-    db_path.parent.mkdir(parents=True, exist_ok=True)
+    if not database_url:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
     ai_provider = os.environ.get("WINGMATE_AI_PROVIDER", "auto").strip().lower()
     if ai_provider not in ("auto", "openai", "gemini", "simulated"):
         raise ValueError("WINGMATE_AI_PROVIDER must be auto, openai, gemini, or simulated.")
@@ -122,4 +137,7 @@ def load_settings() -> Settings:
         google_client_secret=os.environ.get("GOOGLE_CLIENT_SECRET", "").strip(),
         chatgpt_client_id=os.environ.get("CHATGPT_CLIENT_ID", "").strip(),
         chatgpt_client_secret=os.environ.get("CHATGPT_CLIENT_SECRET", "").strip(),
+        database_url=database_url,
+        mcp_public_enabled=os.environ.get("WINGMATE_MCP_PUBLIC_ENABLED", "").strip().lower() in ("1", "true"),
+        mcp_draft_connector=os.environ.get("WINGMATE_MCP_DRAFT_CONNECTOR", "").strip().lower() in ("1", "true"),
     )
